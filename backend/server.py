@@ -152,8 +152,9 @@ app.add_middleware(
 
 class SearchRequest(BaseModel):
     profile: dict[str, Any] = {}
-    sources: list[str] = ["hn", "remotive", "jobicy", "arbeitnow"]
-    limit: int = 16
+    sources: list[str] = ["yc", "hn", "himalayas", "remoteok", "jobicy", "remotive", "arbeitnow"]
+    limit: int = 24
+    offset: int = 0
 
 
 class GitHubResearchRequest(BaseModel):
@@ -278,7 +279,12 @@ async def parse_resume(file: UploadFile = File(...)) -> dict[str, Any]:
 @app.post("/api/search-startups")
 def search_startups(req: SearchRequest) -> dict[str, Any]:
     profile = {**DEFAULT_PROFILE, **(req.profile or {})}
-    found = discovery.discover_startups(profile, sources=req.sources, limit=min(22, max(1, req.limit)))
+    found = discovery.discover_startups(
+        profile,
+        sources=req.sources,
+        limit=min(60, max(1, req.limit)),
+        offset=max(0, req.offset),
+    )
     enriched: list[dict[str, Any]] = []
     for item in found["leads"]:
         if item.get("founder_email"):
@@ -286,7 +292,13 @@ def search_startups(req: SearchRequest) -> dict[str, Any]:
             item["email_verified_mx"] = f"{'valid' if mx.get('valid') else 'invalid'} ({mx.get('provider')})"
         item["claimed"] = False
         enriched.append(_attach_drafts(item, profile))
-    return {"stats": found["stats"], "leads": enriched}
+    return {
+        "stats": found["stats"],
+        "totals": found.get("totals", {}),
+        "next_offset": found.get("next_offset", req.offset + req.limit),
+        "has_more": found.get("has_more", False),
+        "leads": enriched,
+    }
 
 
 @app.post("/api/scrape-url")

@@ -5,7 +5,7 @@ Live Cloud Run URL: **https://backdoor-free-573573129390.asia-east1.run.app**
 A 100% free self-hosted alternative inspired by Backdoor AI (`backdoorai.app` / `remotejobsrightnow.com`):
 
 - **Hero Quick-Start Bar** — paste a **LinkedIn URL**, **GitHub username/URL**, **portfolio link**, or upload a **PDF Resume**.
-- **4 Live Free Discovery Sources** — `Ask HN: Who is Hiring?`, `Jobicy`, `Remotive`, and `Arbeitnow` with clean parsing, boilerplate email filtering, real startup favicons, and calibrated fit scores.
+- **7 Parallel Live Free Discovery Feeds** — `YC Hiring` (**1,468+** actively hiring startups), `Himalayas` (**125K+** remote jobs), `Ask HN: Who is Hiring?` (direct founder emails), `RemoteOK`, `Jobicy`, `Remotive`, and `Arbeitnow` — with source filter chips, **Load more** pagination, clean parsing, boilerplate email filtering, real startup logos/favicons, and calibrated fit scores.
 - **DNS MX Email Checker** — verifies domain mail servers (`Google Workspace`, `Microsoft 365`, `Zoho Mail`, etc.) before sending.
 - **Anti-Slop Email Engine + Live Slop Coach** — crisp founder notes with `↻ New angle` variations, live word count & AI-cliché detection, and chat edits (`"make it shorter"`, `"more casual"`, `"add github link"`, `"mention Python"`).
 - **Optional Free AI Writer** — bring your own free **Google Gemini** or **Groq** key in memory for the current session.

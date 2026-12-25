@@ -735,46 +735,302 @@ def fetch_jobicy_jobs(profile: dict[str, Any], max_items: int = 8) -> list[dict[
     return results[:max_items]
 
 
-def discover_startups(profile: dict[str, Any], sources: list[str] | None = None, limit: int = 16) -> dict[str, Any]:
-    chosen = sources or ["hn", "remotive", "jobicy", "arbeitnow"]
+# Simple in-memory TTL cache for YC Hiring JSON (1,468+ startups, refreshed every 30 min)
+import time as _time
+from concurrent.futures import ThreadPoolExecutor as _TPE
+
+_YC_CACHE: dict[str, Any] = {"ts": 0.0, "data": []}
+_YC_TTL_SECONDS = 1800
+
+
+def _load_yc_hiring() -> list[dict[str, Any]]:
+    now = _time.time()
+    if _YC_CACHE["data"] and (now - _YC_CACHE["ts"]) < _YC_TTL_SECONDS:
+        return _YC_CACHE["data"]
+    raw = _http_get_text("https://yc-oss.github.io/api/companies/hiring.json", timeout=14, max_bytes=6_000_000)
+    data = json.loads(raw)
+    if isinstance(data, list):
+        _YC_CACHE["data"] = data
+        _YC_CACHE["ts"] = now
+        return data
+    return []
+
+
+def _short_batch(batch: str) -> str:
+    m = re.match(r"^(Winter|Summer|Spring|Fall)\s+20(\d{2})$", (batch or "").strip(), re.I)
+    if m:
+        return f"{m.group(1)[0].upper()}{m.group(2)}"
+    return (batch or "").strip()[:10]
+
+
+def fetch_yc_hiring_startups(profile: dict[str, Any], max_items: int = 16, offset: int = 0) -> tuple[list[dict[str, Any]], int]:
+    """Search 1,468+ actively hiring YC startups with team size, batch, and Remote/India prioritization."""
+    companies = _load_yc_hiring()
+    want_india = "india" in (profile.get("location_pref") or "").lower()
+    want_remote = "remote" in (profile.get("location_pref") or "").lower()
+    skills = [s.strip().lower() for s in (profile.get("skills") or "python").split(",") if len(s.strip()) >= 2]
+    role_target = (profile.get("role_target") or "Software Engineer").strip()
+
+    scored: list[dict[str, Any]] = []
+    for c in companies:
+        name = (c.get("name") or "").strip()
+        one_liner = (c.get("one_liner") or "").strip()
+        if not name or not one_liner:
+            continue
+        regions = c.get("regions") or []
+        all_loc = (c.get("all_locations") or "").strip()
+        industries = c.get("industries") or []
+        hay = f"{name} {one_liner} {' '.join(industries)} {all_loc} {' '.join(regions)}".lower()
+        team_size = int(c.get("team_size") or 0)
+        batch = _short_batch(c.get("batch") or "")
+        is_remote = any("remote" in r.lower() for r in regions) or "remote" in all_loc.lower()
+        is_india = "india" in hay or any(k in hay for k in ("bengaluru", "bangalore", "mumbai", "delhi", "gurgaon", "hyderabad", "pune"))
+
+        score = 54
+        if want_remote and is_remote:
+            score += 12
+        if want_india and is_india:
+            score += 16
+        elif want_india and is_remote:
+            score += 6
+        if 0 < team_size <= 25:
+            score += 8  # Lean team -> founders actually read their own email!
+        elif team_size <= 60:
+            score += 4
+        elif team_size > 200:
+            score -= 6
+
+        # Recent YC batch boost
+        if re.search(r"(24|25|26)$", batch):
+            score += 6
+        elif re.search(r"(22|23)$", batch):
+            score += 3
+
+        matched_tags: list[str] = []
+        for sk in skills[:8]:
+            if sk in hay:
+                score += 6
+                matched_tags.append(nice_skill(sk))
+        if any(k in hay for k in ("ai", "dev", "developer", "saas", "api", "software", "b2b", "fintech", "cloud")):
+            score += 4
+
+        score = min(94, max(40, score))
+        website = (c.get("website") or "").strip()
+        domain = ""
+        if website:
+            try:
+                domain = urllib.parse.urlparse(website if website.startswith("http") else f"https://{website}").netloc.lower().replace("www.", "")
+            except Exception:
+                domain = ""
+        size_txt = f"{team_size} ppl" if team_size > 0 else "Hiring"
+        badge = f"YC {batch} · {size_txt}" if batch else f"YC · {size_txt}"
+        loc_display = trim_words(all_loc or ("Remote" if is_remote else "Global"), 40)
+        if is_remote and "remote" not in loc_display.lower():
+            loc_display = f"{loc_display} · Remote"
+
+        fit_bits = []
+        if is_india:
+            fit_bits.append("India-based/active")
+        elif is_remote:
+            fit_bits.append("Remote-friendly")
+        if 0 < team_size <= 35:
+            fit_bits.append(f"lean {team_size}-person team")
+        if matched_tags:
+            fit_bits.append(f"overlaps {', '.join(matched_tags[:3])}")
+        reason = f"Actively hiring YC startup ({', '.join(fit_bits) or 'growing fast'})."
+
+        scored.append({
+            "id": _make_id("yc", str(c.get("id") or name)),
+            "company": trim_words(name, 40),
+            "domain": domain,
+            "summary": trim_words(one_liner, 95),
+            "founder": "",
+            "founder_role": "YC Founder (find on YC page)",
+            "founder_email": "",
+            "email_verified_mx": "",
+            "role": trim_words(role_target, 52),
+            "location": loc_display,
+            "source": "Y Combinator",
+            "source_url": c.get("url") or website or "",
+            "match_score": score,
+            "badge": badge,
+            "reason": reason,
+            "details": f"{one_liner} — Industries: {', '.join(industries[:3]) or 'Technology'}. Batch: {c.get('batch') or 'YC'}. Team size: {team_size or 'N/A'}. Check the YC page for open roles & founders.",
+            "what_they_build": trim_words(one_liner, 180),
+            "hook_hint": f"what you're building at {name} ({one_liner[:60]})",
+            "status": "draft",
+            "claimed": False,
+        })
+
+    scored.sort(key=lambda x: x["match_score"], reverse=True)
+    return scored[offset:offset + max_items], len(companies)
+
+
+def fetch_himalayas_jobs(profile: dict[str, Any], max_items: int = 12, offset: int = 0) -> tuple[list[dict[str, Any]], int]:
+    """Fetch paginated live remote jobs from Himalayas (125,000+ total remote openings)."""
+    url = f"https://himalayas.app/jobs/api?limit=30&offset={max(0, offset)}"
+    data = json.loads(_http_get_text(url, timeout=12))
+    total_count = int(data.get("totalCount") or 0)
+    results: list[dict[str, Any]] = []
+    for job in data.get("jobs", []):
+        company = (job.get("companyName") or "").strip()
+        title = (job.get("title") or "").strip()
+        if not company or not title:
+            continue
+        desc = strip_html(job.get("description") or job.get("excerpt") or "")
+        loc_list = job.get("locationRestrictions") or []
+        location = ", ".join(loc_list[:2]) if loc_list else "Worldwide"
+        seniority = job.get("seniority") or []
+        sen_label = seniority[0] if seniority else ""
+        emails = extract_emails(desc)
+        score, matched_skills, reject = _score_lead(f"{desc} {sen_label}", location, title, company, profile)
+        if reject:
+            continue
+        email = emails[0] if emails else ""
+        badge = classify_email(email) if email else (sen_label[:20] if sen_label else "Himalayas")
+        skill_note = f"Matches {', '.join(matched_skills)}" if matched_skills else "Fresh remote opening"
+        results.append({
+            "id": _make_id("himalayas", str(job.get("guid") or job.get("applicationLink") or title)),
+            "company": trim_words(company, 40),
+            "domain": _pick_domain(URL_RE.findall(desc), emails),
+            "logo_url": (job.get("companyLogo") or "").strip(),
+            "summary": trim_words(f"{title} ({location})", 95),
+            "founder": "",
+            "founder_role": "Hiring Lead",
+            "founder_email": email,
+            "email_verified_mx": "",
+            "role": trim_words(title, 52),
+            "location": trim_words(location, 40),
+            "source": "Himalayas",
+            "source_url": job.get("applicationLink") or "",
+            "match_score": score,
+            "badge": badge,
+            "reason": f"{skill_note}. Live remote role ({location}).",
+            "details": trim_words(strip_html(job.get("excerpt") or desc), 480),
+            "what_they_build": trim_words(f"{company} — {job.get('employmentType') or 'Remote'} ({sen_label or 'Tech'}).", 180),
+            "hook_hint": f"the {title} role at {company}",
+            "status": "draft",
+            "claimed": False,
+        })
+    results.sort(key=lambda x: x["match_score"], reverse=True)
+    return results[:max_items], total_count
+
+
+def fetch_remoteok_jobs(profile: dict[str, Any], max_items: int = 8, offset: int = 0) -> list[dict[str, Any]]:
+    """Fetch live remote startup roles from RemoteOK's public JSON API."""
+    raw = _http_get_text("https://remoteok.com/api", timeout=12, max_bytes=3_000_000)
+    data = json.loads(raw)
+    if not isinstance(data, list):
+        return []
+    jobs = [j for j in data[1:] if isinstance(j, dict)]
+    results: list[dict[str, Any]] = []
+    for job in jobs:
+        company = (job.get("company") or "").strip()
+        title = (job.get("position") or "").strip()
+        if not company or not title:
+            continue
+        tags = job.get("tags") or []
+        desc = strip_html(job.get("description") or "")
+        location = (job.get("location") or "Worldwide").strip() or "Worldwide"
+        emails = extract_emails(desc)
+        score, matched_skills, reject = _score_lead(f"{desc} {' '.join(tags)}", location, title, company, profile)
+        if reject:
+            continue
+        email = emails[0] if emails else ""
+        badge = classify_email(email) if email else "RemoteOK"
+        skill_note = f"Matches {', '.join(matched_skills)}" if matched_skills else "Fresh remote startup role"
+        results.append({
+            "id": _make_id("remoteok", str(job.get("id") or title)),
+            "company": trim_words(company, 40),
+            "domain": _pick_domain(URL_RE.findall(desc), emails),
+            "logo_url": (job.get("company_logo") or "").strip(),
+            "summary": trim_words(f"{title} ({location})", 95),
+            "founder": "",
+            "founder_role": "Hiring Lead",
+            "founder_email": email,
+            "email_verified_mx": "",
+            "role": trim_words(title, 52),
+            "location": trim_words(location, 40),
+            "source": "RemoteOK",
+            "source_url": job.get("apply_url") or job.get("url") or "",
+            "match_score": score,
+            "badge": badge,
+            "reason": f"{skill_note}. Posted on RemoteOK ({location}).",
+            "details": trim_words(desc, 480),
+            "what_they_build": trim_words(f"{company} — Tags: {', '.join(tags[:5]) or 'Remote'}.", 180),
+            "hook_hint": f"the {title} role at {company}",
+            "status": "draft",
+            "claimed": False,
+        })
+    results.sort(key=lambda x: x["match_score"], reverse=True)
+    return results[offset:offset + max_items]
+
+
+def discover_startups(
+    profile: dict[str, Any],
+    sources: list[str] | None = None,
+    limit: int = 24,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Scan up to 7 live free startup & remote job APIs in parallel with offset pagination."""
+    chosen = sources or ["yc", "hn", "himalayas", "remoteok", "jobicy", "remotive", "arbeitnow"]
     collected: list[dict[str, Any]] = []
     source_stats: dict[str, Any] = {}
+    source_totals: dict[str, int] = {}
 
-    if "hn" in chosen:
-        try:
-            items = fetch_hn_who_is_hiring(profile, max_items=14)
-            collected.extend(items)
-            source_stats["hn"] = len(items)
-        except Exception as exc:
-            source_stats["hn"] = 0
-            source_stats["hn_error"] = str(exc)[:100]
+    def _run_hn():
+        return ("hn", fetch_hn_who_is_hiring(profile, max_items=16), 0)
 
-    if "jobicy" in chosen:
-        try:
-            items = fetch_jobicy_jobs(profile, max_items=6)
-            collected.extend(items)
-            source_stats["jobicy"] = len(items)
-        except Exception as exc:
-            source_stats["jobicy"] = 0
-            source_stats["jobicy_error"] = str(exc)[:100]
+    def _run_yc():
+        items, total = fetch_yc_hiring_startups(profile, max_items=14, offset=offset)
+        return ("yc", items, total)
 
-    if "remotive" in chosen:
-        try:
-            items = fetch_remotive_jobs(profile, max_items=8)
-            collected.extend(items)
-            source_stats["remotive"] = len(items)
-        except Exception as exc:
-            source_stats["remotive"] = 0
-            source_stats["remotive_error"] = str(exc)[:100]
+    def _run_him():
+        # Page further into Himalayas' 125K+ jobs on Load more!
+        him_offset = offset * 2
+        items, total = fetch_himalayas_jobs(profile, max_items=10, offset=him_offset)
+        return ("himalayas", items, total)
 
-    if "arbeitnow" in chosen:
-        try:
-            items = fetch_arbeitnow_jobs(profile, max_items=6)
-            collected.extend(items)
-            source_stats["arbeitnow"] = len(items)
-        except Exception as exc:
-            source_stats["arbeitnow"] = 0
-            source_stats["arbeitnow_error"] = str(exc)[:100]
+    def _run_rok():
+        return ("remoteok", fetch_remoteok_jobs(profile, max_items=8, offset=offset), 0)
+
+    def _run_jobicy():
+        return ("jobicy", fetch_jobicy_jobs(profile, max_items=6), 0)
+
+    def _run_remotive():
+        return ("remotive", fetch_remotive_jobs(profile, max_items=8), 0)
+
+    def _run_arbeitnow():
+        return ("arbeitnow", fetch_arbeitnow_jobs(profile, max_items=6), 0)
+
+    runners = []
+    if "yc" in chosen:
+        runners.append(("yc", _run_yc))
+    if "hn" in chosen and offset == 0:
+        runners.append(("hn", _run_hn))
+    if "himalayas" in chosen:
+        runners.append(("himalayas", _run_him))
+    if "remoteok" in chosen:
+        runners.append(("remoteok", _run_rok))
+    if "jobicy" in chosen and offset == 0:
+        runners.append(("jobicy", _run_jobicy))
+    if "remotive" in chosen and offset == 0:
+        runners.append(("remotive", _run_remotive))
+    if "arbeitnow" in chosen and offset == 0:
+        runners.append(("arbeitnow", _run_arbeitnow))
+
+    with _TPE(max_workers=min(7, max(1, len(runners)))) as pool:
+        futures = {name: pool.submit(fn) for name, fn in runners}
+        for name, fut in futures.items():
+            try:
+                src, items, total = fut.result(timeout=18)
+                collected.extend(items)
+                source_stats[src] = len(items)
+                if total:
+                    source_totals[src] = total
+            except Exception as exc:
+                source_stats[name] = 0
+                source_stats[f"{name}_error"] = str(exc)[:100]
 
     seen: set[str] = set()
     unique: list[dict[str, Any]] = []
@@ -785,7 +1041,15 @@ def discover_startups(profile: dict[str, Any], sources: list[str] | None = None,
         seen.add(key)
         unique.append(item)
 
-    return {"leads": unique[:limit], "stats": source_stats}
+    # Ensure balanced diversity: mix YC, HN emails, Himalayas, RemoteOK cleanly
+    has_more = any(src in chosen for src in ("yc", "himalayas", "remoteok"))
+    return {
+        "leads": unique[:limit],
+        "stats": source_stats,
+        "totals": source_totals,
+        "next_offset": offset + limit,
+        "has_more": has_more,
+    }
 
 
 def scrape_startup_url(url: str) -> dict[str, Any]:

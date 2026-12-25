@@ -56,6 +56,9 @@ const state = {
   dailyLimit: 10,
   pulledRepos: [],
   llmSettings: { llm_provider: "none", llm_api_key: "" },
+  activeSourceFilter: "all",
+  nextOffset: 0,
+  totals: { yc: 1468, himalayas: 125427 },
 };
 
 const SLOP_PHRASES = [
@@ -198,6 +201,10 @@ function scopedLeadId(rawId, uid) {
 function logoHtml(lead, cls = "company-logo", extraStyle = "") {
   const [bg, fg] = colorFor(lead.company);
   const letter = esc((lead.company || "?").slice(0, 1).toUpperCase());
+  const directLogo = safeHttpUrl(lead.logo_url);
+  if (directLogo) {
+    return `<div class="${cls}" style="background:${bg};color:${fg};${extraStyle}" title="${esc(lead.company)}"><img src="${esc(directLogo)}" alt="" loading="lazy" onerror="this.remove();this.parentElement.textContent='${letter}';" /></div>`;
+  }
   const domain = (lead.domain || "").replace(/[^a-zA-Z0-9.-]/g, "");
   if (domain && domain.includes(".")) {
     const src = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`;
@@ -468,11 +475,24 @@ function renderFilters() {
   document.querySelectorAll(".chip[data-filter]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.filter === state.activeFilter);
   });
+  document.querySelectorAll(".src-chip[data-source-filter]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.sourceFilter === state.activeSourceFilter);
+  });
 }
 
 function filteredLeads() {
   const q = state.searchQuery.trim().toLowerCase();
+  const srcF = state.activeSourceFilter;
   return activeLeadsList().filter((l) => {
+    if (srcF && srcF !== "all") {
+      const srcName = (l.source || "").toLowerCase();
+      if (srcF === "yc" && !srcName.includes("combinator")) return false;
+      if (srcF === "hn" && !srcName.includes("hn")) return false;
+      if (srcF === "himalayas" && !srcName.includes("himalayas")) return false;
+      if (srcF === "remoteok" && !srcName.includes("remoteok")) return false;
+      if (srcF === "jobicy" && !srcName.includes("jobicy")) return false;
+      if (srcF === "remotive" && !srcName.includes("remotive")) return false;
+    }
     if (state.activeFilter === "has_email" && !(l.founder_email || "").includes("@")) return false;
     if (state.activeFilter === "claimed" && !l.claimed) return false;
     if (state.activeFilter === "sent" && l.status !== "sent") return false;
@@ -502,7 +522,7 @@ function renderMatchList() {
   const list = document.getElementById("matchList");
   const rows = filteredLeads();
   if (!rows.length) {
-    list.innerHTML = `<div style="padding:36px 20px; text-align:center; color:var(--ink-muted);">No matches in this filter yet. Click <strong>↻ Find live startups</strong> to scan fresh openings.</div>`;
+    list.innerHTML = `<div style="padding:36px 20px; text-align:center; color:var(--ink-muted);">No matches in this filter yet. Click <strong>↻ Find live startups</strong> or <strong>Load more</strong> to scan fresh openings.</div>`;
     return;
   }
 
@@ -510,7 +530,8 @@ function renderMatchList() {
   list.innerHTML = rows.map((l) => {
     const isSelected = l.id === activeId;
     const isExpanded = state.expandedIds.has(l.id);
-    const badgeTone = (l.badge || "").toLowerCase().includes("nobody") ? "pill-amber"
+    const badgeTone = (l.badge || "").startsWith("YC") ? "pill-yc"
+      : (l.badge || "").toLowerCase().includes("nobody") ? "pill-amber"
       : (l.badge || "").toLowerCase().includes("direct") ? "pill-green"
       : "pill-gray";
     const safeUrl = safeHttpUrl(l.source_url);
@@ -930,24 +951,44 @@ function renderAll() {
   if (state.activeView === "resume") renderResume();
 }
 
-async function runLiveDiscovery(extraNote = "") {
+async function runLiveDiscovery(extraNote = "", chosenSources = null) {
   const noteText = typeof extraNote === "string" ? extraNote : "";
+  const isSingle = Array.isArray(chosenSources) && chosenSources.length === 1;
+  const sources = Array.isArray(chosenSources) && chosenSources.length
+    ? chosenSources
+    : ["yc", "hn", "himalayas", "remoteok", "jobicy", "remotive", "arbeitnow"];
+  if (!isSingle) state.activeSourceFilter = "all";
+  const sourceLabels = {
+    yc: "YC Hiring (1,468)",
+    hn: "Ask HN: Who is Hiring?",
+    himalayas: "Himalayas (125K+)",
+    remoteok: "RemoteOK",
+    jobicy: "Jobicy",
+    remotive: "Remotive",
+    arbeitnow: "Arbeitnow",
+  };
+  const scanDesc = isSingle
+    ? `Scanning ${sourceLabels[sources[0]] || sources[0]} for fresh startups`
+    : "Scanning YC Hiring (1,468), Himalayas (125K+), HN, RemoteOK, Jobicy &amp; Remotive";
   openModal("liveModal");
   const body = document.getElementById("liveModalBody");
   const stepHtml = (s1, s2, s3) => `
     <div style="display:flex;flex-direction:column;gap:10px;padding:4px 0;">
       <div class="step-item ${s1}">${s1 === "done" ? "✓" : "○"} Reading your skills &amp; remote preferences</div>
-      <div class="step-item ${s2}">${s2 === "done" ? "✓" : s2 === "active" ? "●" : "○"} Scanning Ask HN, Jobicy, Remotive &amp; Arbeitnow</div>
-      <div class="step-item ${s3}">${s3 === "done" ? "✓" : s3 === "active" ? "●" : "○"} Filtering noise &amp; verifying email MX records</div>
+      <div class="step-item ${s2}">${s2 === "done" ? "✓" : s2 === "active" ? "●" : "○"} ${scanDesc}</div>
+      <div class="step-item ${s3}">${s3 === "done" ? "✓" : s3 === "active" ? "●" : "○"} Ranking best matches &amp; verifying email MX records</div>
     </div>
   `;
   body.innerHTML = stepHtml("done", "active", "");
   try {
     const res = await api("/api/search-startups", {
       method: "POST",
-      body: JSON.stringify({ profile: state.profile, sources: ["hn", "jobicy", "remotive", "arbeitnow"], limit: 16 }),
+      body: JSON.stringify({ profile: state.profile, sources, limit: 24, offset: 0 }),
     });
     body.innerHTML = stepHtml("done", "done", "done");
+    if (!isSingle) state.nextOffset = res.next_offset || 24;
+    if (res.totals && Object.keys(res.totals).length) state.totals = { ...state.totals, ...res.totals };
+
     if (state.user) {
       for (const l of res.leads) await saveLeadDoc(l);
     } else {
@@ -955,23 +996,64 @@ async function runLiveDiscovery(extraNote = "") {
     }
     if (res.leads.length) state.selectedId = res.leads[0].id;
     renderAll();
+
     const withEmail = res.leads.filter((l) => (l.founder_email || "").includes("@")).length;
     const summaryParts = [];
-    if (res.stats.hn) summaryParts.push(`${res.stats.hn} from Hacker News`);
-    if (res.stats.jobicy) summaryParts.push(`${res.stats.jobicy} from Jobicy`);
-    if (res.stats.remotive) summaryParts.push(`${res.stats.remotive} from Remotive`);
-    if (res.stats.arbeitnow) summaryParts.push(`${res.stats.arbeitnow} from Arbeitnow`);
+    if (res.stats.yc) summaryParts.push(`${res.stats.yc} YC startups`);
+    if (res.stats.hn) summaryParts.push(`${res.stats.hn} HN`);
+    if (res.stats.himalayas) summaryParts.push(`${res.stats.himalayas} Himalayas`);
+    if (res.stats.remoteok) summaryParts.push(`${res.stats.remoteok} RemoteOK`);
+    if (res.stats.jobicy) summaryParts.push(`${res.stats.jobicy} Jobicy`);
+    if (res.stats.remotive) summaryParts.push(`${res.stats.remotive} Remotive`);
+    if (res.stats.arbeitnow) summaryParts.push(`${res.stats.arbeitnow} Arbeitnow`);
+    const ycTotal = state.totals.yc ? state.totals.yc.toLocaleString() : "1,468";
+    const himTotal = state.totals.himalayas ? `${Math.round(state.totals.himalayas / 1000)}K+` : "125K+";
+    const subEl = document.getElementById("footerCountSub");
+    if (subEl) subEl.textContent = `${ycTotal} YC startups + ${himTotal} remote jobs available — keep clicking Load more.`;
+
     body.innerHTML = `
       <div style="display:flex;flex-direction:column;gap:12px;">
-        <div style="font-size:15px;font-weight:700;color:var(--green-ink);">✓ Found ${res.leads.length} clean startup matches (${withEmail} with public emails)</div>
+        <div style="font-size:15px;font-weight:700;color:var(--green-ink);">✓ Loaded ${res.leads.length} top matches (${withEmail} with public emails)</div>
         <div style="color:var(--ink-muted);font-size:13px;">${esc(summaryParts.join(" · ") || "Fresh openings ranked by fit.")}</div>
+        <div style="color:var(--ink-faint);font-size:12px;">Pool: ${ycTotal} hiring YC startups · ${himTotal} live remote jobs. Tap "Load more startups →" anytime for the next page.</div>
         ${noteText ? `<div style="padding:10px 12px;border-radius:10px;background:var(--amber-bg);border:1px solid var(--amber-border);color:var(--amber-ink);font-size:12.5px;line-height:1.45;">${esc(noteText)}</div>` : ""}
         <button class="btn btn-primary" type="button" onclick="document.getElementById('liveModal').classList.remove('open')">View matches</button>
       </div>
     `;
-    toast(`Found ${res.leads.length} clean matches!`);
+    toast(`Loaded ${res.leads.length} live matches!`);
   } catch (e) {
     body.innerHTML = `<div style="color:var(--red-ink);">Error: ${esc(e.message)}</div>`;
+  }
+}
+
+async function loadMoreStartups() {
+  const btn = document.getElementById("btnLoadMore");
+  if (!btn) return;
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Loading more…";
+  try {
+    const src = state.activeSourceFilter !== "all" ? [state.activeSourceFilter] : ["yc", "himalayas", "remoteok"];
+    const res = await api("/api/search-startups", {
+      method: "POST",
+      body: JSON.stringify({ profile: state.profile, sources: src, limit: 16, offset: state.nextOffset }),
+    });
+    state.nextOffset = res.next_offset || (state.nextOffset + 16);
+    const existingIds = new Set(activeLeadsList().map((l) => l.id));
+    const existingNames = new Set(activeLeadsList().map((l) => (l.company || "").toLowerCase()));
+    const fresh = (res.leads || []).filter((l) => !existingIds.has(l.id) && !existingNames.has((l.company || "").toLowerCase()));
+    if (state.user) {
+      for (const l of fresh) await saveLeadDoc(l);
+    } else {
+      state.sampleLeads = [...state.sampleLeads, ...fresh];
+    }
+    renderAll();
+    toast(fresh.length ? `Added ${fresh.length} more startups!` : "No new unique matches on this page — click again for next page.");
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
   }
 }
 
@@ -1093,8 +1175,24 @@ document.getElementById("matchList").addEventListener("click", async (e) => {
   }
 });
 
-document.getElementById("btnDiscoverLive").addEventListener("click", runLiveDiscovery);
-document.getElementById("btnFooterLive").addEventListener("click", runLiveDiscovery);
+document.getElementById("btnDiscoverLive")?.addEventListener("click", () => runLiveDiscovery());
+document.getElementById("btnLoadMore")?.addEventListener("click", loadMoreStartups);
+document.querySelectorAll(".src-chip[data-source-filter]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const src = btn.dataset.sourceFilter || "all";
+    state.activeSourceFilter = src;
+    const vis = filteredLeads();
+    if (vis.length && !vis.some((l) => l.id === state.selectedId)) {
+      state.selectedId = vis[0].id;
+    }
+    renderFilters();
+    renderMatchList();
+    renderComposer();
+    if (src !== "all" && vis.length === 0) {
+      runLiveDiscovery("", [src]);
+    }
+  });
+});
 document.getElementById("btnOpenScrape").addEventListener("click", () => openModal("scrapeModal"));
 document.getElementById("btnOpenAdd").addEventListener("click", () => openModal("addModal"));
 document.getElementById("btnExportCsv").addEventListener("click", exportCsv);
