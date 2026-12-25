@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "extreme-silo-ktpdm",
+    "production": "extreme-silo-ktpdm"
+  }
+}

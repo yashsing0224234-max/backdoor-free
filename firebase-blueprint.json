@@ -1,0 +1,88 @@
+{
+  "entities": {
+    "Profile": {
+      "title": "Candidate Profile",
+      "description": "Private candidate background, skills, and outreach preferences owned by a single signed-in user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Firebase Auth UID of the owner", "maxLength": 128 },
+        "first_name": { "type": "string", "description": "Candidate first name", "maxLength": 80 },
+        "full_name": { "type": "string", "description": "Candidate full name", "maxLength": 120 },
+        "email": { "type": "string", "description": "Candidate contact email", "maxLength": 254 },
+        "linkedin_url": { "type": "string", "description": "LinkedIn profile URL (http/https)", "maxLength": 500 },
+        "portfolio_url": { "type": "string", "description": "Portfolio or GitHub URL (http/https)", "maxLength": 500 },
+        "github_url": { "type": "string", "description": "GitHub profile URL (http/https)", "maxLength": 500 },
+        "headline": { "type": "string", "description": "Short candidate intro headline", "maxLength": 400 },
+        "role_target": { "type": "string", "description": "Target role title", "maxLength": 120 },
+        "skills": { "type": "string", "description": "Comma-separated skills list", "maxLength": 500 },
+        "experience_level": { "type": "string", "description": "Experience tier", "maxLength": 40 },
+        "location_pref": { "type": "string", "description": "Preferred work location", "maxLength": 120 },
+        "visa_status": { "type": "string", "description": "Work authorization note", "maxLength": 160 },
+        "proof": { "type": "string", "description": "Short proof-of-work summary", "maxLength": 1000 },
+        "education": { "type": "string", "description": "Education summary", "maxLength": 250 },
+        "sources": { "type": "string", "description": "Comma-separated profile data sources", "maxLength": 800 },
+        "updatedAt": { "type": "string", "description": "ISO timestamp", "maxLength": 64 }
+      },
+      "required": ["ownerId", "first_name", "full_name"]
+    },
+    "Lead": {
+      "title": "Startup Lead",
+      "description": "Private startup match, founder contact, outreach status, and cold email drafts owned by a signed-in user. Document ID is prefixed with '<ownerId>_' to prevent cross-user ID collisions.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Firebase Auth UID of the owner", "maxLength": 128 },
+        "company": { "type": "string", "description": "Startup name", "maxLength": 120 },
+        "domain": { "type": "string", "description": "Startup domain", "maxLength": 180 },
+        "summary": { "type": "string", "description": "Short startup description", "maxLength": 400 },
+        "founder": { "type": "string", "description": "Founder or contact name", "maxLength": 120 },
+        "founder_role": { "type": "string", "description": "Founder or contact role", "maxLength": 120 },
+        "founder_email": { "type": "string", "description": "Public founder email", "maxLength": 254 },
+        "email_verified_mx": { "type": "string", "description": "DNS MX check result", "maxLength": 120 },
+        "role": { "type": "string", "description": "Target role at startup", "maxLength": 160 },
+        "location": { "type": "string", "description": "Role location", "maxLength": 120 },
+        "source": { "type": "string", "description": "Discovery source name", "maxLength": 160 },
+        "source_url": { "type": "string", "description": "Source post or website URL (http/https)", "maxLength": 1000 },
+        "match_score": { "type": "number", "description": "Relevance score 0-100" },
+        "badge": { "type": "string", "description": "Short highlight badge", "maxLength": 80 },
+        "reason": { "type": "string", "description": "Short fit explanation", "maxLength": 600 },
+        "details": { "type": "string", "description": "Expanded post details", "maxLength": 2500 },
+        "what_they_build": { "type": "string", "description": "Product summary", "maxLength": 600 },
+        "hook_hint": { "type": "string", "description": "Email hook snippet", "maxLength": 300 },
+        "status": { "type": "string", "description": "draft | sent | replied | skipped", "maxLength": 24 },
+        "claimed": { "type": "boolean", "description": "Whether user claimed the lead" },
+        "sent_at": { "type": "string", "description": "ISO sent timestamp", "maxLength": 64 },
+        "replied_at": { "type": "string", "description": "ISO replied timestamp", "maxLength": 64 },
+        "drafts": { "type": "object", "description": "Map of initial, f1, f2 drafts" },
+        "updatedAt": { "type": "string", "description": "ISO update timestamp", "maxLength": 64 }
+      },
+      "required": ["ownerId", "company", "status", "claimed"]
+    },
+    "ChatMessage": {
+      "title": "Draft Chat Message",
+      "description": "Private chat edit turn associated with a user's own lead document.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Firebase Auth UID of the owner", "maxLength": 128 },
+        "leadId": { "type": "string", "description": "Associated lead document ID owned by ownerId", "maxLength": 200 },
+        "sender": { "type": "string", "description": "user or assistant", "maxLength": 20 },
+        "text": { "type": "string", "description": "Chat message content", "maxLength": 2000 },
+        "createdAt": { "type": "string", "description": "ISO timestamp", "maxLength": 64 }
+      },
+      "required": ["ownerId", "leadId", "sender", "text", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/profiles/{userId}": {
+      "schema": "Profile",
+      "description": "Single private candidate profile per signed-in user."
+    },
+    "/leads/{leadId}": {
+      "schema": "Lead",
+      "description": "Flat owner-scoped startup match records and email drafts (UID-prefixed document IDs)."
+    },
+    "/chat_messages/{msgId}": {
+      "schema": "ChatMessage",
+      "description": "Flat owner-scoped chat edit history for email drafts."
+    }
+  }
+}

@@ -1,0 +1,175 @@
+rules_version = '2';
+
+// Assumed Data Model:
+//   Collection profiles/{userId}: ownerId (string == userId == request.auth.uid), first_name, full_name, email, linkedin_url (http/https), portfolio_url (http/https), github_url (http/https), headline, role_target, skills, experience_level, location_pref, visa_status, proof, education, sources (comma-separated string <= 800), updatedAt
+//   Collection leads/{leadId}: ID prefixed with '<ownerId>_' to prevent cross-user ID collisions; ownerId (immutable), company, domain, summary, founder, founder_role, founder_email, email_verified_mx, role, location, source, source_url (http/https), match_score (number 0..100), badge, reason, details, what_they_build, hook_hint, status (draft|sent|replied|skipped), claimed (bool), sent_at, replied_at, drafts (map), updatedAt
+//   Collection chat_messages/{msgId}: ownerId (immutable), leadId (verified existing lead owned by caller), sender (user|assistant), text (1..2000), createdAt
+// Access Matrix:
+//   profiles/{userId}: get -> owner only; list -> denied; create/update -> owner only with schema validation and immutable ownerId; delete -> owner only
+//   leads/{leadId}: get/list/delete -> owner only; create -> owner only with UID-prefixed leadId + schema validation; update -> owner only with immutable ownerId + schema validation
+//   chat_messages/{msgId}: get/list/delete -> owner only; create -> owner only with parent lead ownership check + schema validation; update -> denied (append-only)
+// Note: Private workspace self-data fields (email_verified_mx, match_score, sender='assistant') are client-maintained for the owner's private workspace only (no cross-user exposure or privilege escalation).
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && resource.data.get('ownerId', '') == request.auth.uid;
+    }
+
+    function isCreatingOwnDoc() {
+      return isAuthenticated() && request.resource.data.ownerId == request.auth.uid;
+    }
+
+    function isOwnLead(leadId) {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/leads/$(leadId))
+        && get(/databases/$(database)/documents/leads/$(leadId)).data.get('ownerId', '') == request.auth.uid;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isOptStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptHttpUrl(data, key, maxLen) {
+      return !(key in data) || (
+        data[key] is string
+        && data[key].size() <= maxLen
+        && (data[key] == '' || data[key].matches('^https?://.*'))
+      );
+    }
+
+    function isValidDraftMap(d) {
+      return d is map
+        && d.keys().hasOnly(['subject', 'body', 'tone', 'is_custom'])
+        && isOptStr(d, 'subject', 300)
+        && isOptStr(d, 'body', 4000)
+        && isOptStr(d, 'tone', 30)
+        && (!('is_custom' in d) || d.is_custom is bool);
+    }
+
+    function isValidDrafts(drafts) {
+      return drafts is map
+        && drafts.keys().hasOnly(['initial', 'f1', 'f2'])
+        && (!('initial' in drafts) || isValidDraftMap(drafts.initial))
+        && (!('f1' in drafts) || isValidDraftMap(drafts.f1))
+        && (!('f2' in drafts) || isValidDraftMap(drafts.f2));
+    }
+
+    function isValidProfile(data) {
+      return data.keys().hasAll(['ownerId', 'first_name', 'full_name'])
+        && data.keys().hasOnly([
+          'ownerId', 'first_name', 'full_name', 'email', 'linkedin_url',
+          'portfolio_url', 'github_url', 'headline', 'role_target', 'skills',
+          'experience_level', 'location_pref', 'visa_status', 'proof',
+          'education', 'sources', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.first_name is string && data.first_name.size() > 0 && data.first_name.size() <= 80
+        && data.full_name is string && data.full_name.size() > 0 && data.full_name.size() <= 120
+        && isOptStr(data, 'email', 254)
+        && isOptHttpUrl(data, 'linkedin_url', 500)
+        && isOptHttpUrl(data, 'portfolio_url', 500)
+        && isOptHttpUrl(data, 'github_url', 500)
+        && isOptStr(data, 'headline', 400)
+        && isOptStr(data, 'role_target', 120)
+        && isOptStr(data, 'skills', 500)
+        && isOptStr(data, 'experience_level', 40)
+        && isOptStr(data, 'location_pref', 120)
+        && isOptStr(data, 'visa_status', 160)
+        && isOptStr(data, 'proof', 1000)
+        && isOptStr(data, 'education', 250)
+        && isOptStr(data, 'sources', 800)
+        && isOptStr(data, 'updatedAt', 64);
+    }
+
+    function isValidLead(data) {
+      return data.keys().hasAll(['ownerId', 'company', 'status', 'claimed'])
+        && data.keys().hasOnly([
+          'ownerId', 'company', 'domain', 'summary', 'founder', 'founder_role',
+          'founder_email', 'email_verified_mx', 'role', 'location', 'source',
+          'source_url', 'match_score', 'badge', 'reason', 'details',
+          'what_they_build', 'hook_hint', 'status', 'claimed', 'sent_at',
+          'replied_at', 'drafts', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.company is string && data.company.size() > 0 && data.company.size() <= 120
+        && data.status in ['draft', 'sent', 'replied', 'skipped']
+        && data.claimed is bool
+        && isOptStr(data, 'domain', 180)
+        && isOptStr(data, 'summary', 400)
+        && isOptStr(data, 'founder', 120)
+        && isOptStr(data, 'founder_role', 120)
+        && isOptStr(data, 'founder_email', 254)
+        && isOptStr(data, 'email_verified_mx', 120)
+        && isOptStr(data, 'role', 160)
+        && isOptStr(data, 'location', 120)
+        && isOptStr(data, 'source', 160)
+        && isOptHttpUrl(data, 'source_url', 1000)
+        && (!('match_score' in data) || (data.match_score is number && data.match_score >= 0 && data.match_score <= 100))
+        && isOptStr(data, 'badge', 80)
+        && isOptStr(data, 'reason', 600)
+        && isOptStr(data, 'details', 2500)
+        && isOptStr(data, 'what_they_build', 600)
+        && isOptStr(data, 'hook_hint', 300)
+        && isOptStr(data, 'sent_at', 64)
+        && isOptStr(data, 'replied_at', 64)
+        && (!('drafts' in data) || isValidDrafts(data.drafts))
+        && isOptStr(data, 'updatedAt', 64);
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().hasAll(['ownerId', 'leadId', 'sender', 'text', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'leadId', 'sender', 'text', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.leadId is string && data.leadId.size() > 0 && data.leadId.size() <= 200
+        && data.sender in ['user', 'assistant']
+        && data.text is string && data.text.size() > 0 && data.text.size() <= 2000
+        && data.createdAt is string && data.createdAt.size() <= 64;
+    }
+
+    match /profiles/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isCreatingOwnDoc() && isValidProfile(request.resource.data);
+      allow update: if isOwner(userId) && isDocOwner() && areImmutableFieldsUnchanged(['ownerId']) && isValidProfile(request.resource.data);
+      allow delete: if isOwner(userId);
+    }
+
+    match /leads/{leadId} {
+      allow get, list: if isDocOwner();
+      allow create: if isCreatingOwnDoc()
+        && leadId.size() <= 200
+        && leadId.matches('^' + request.auth.uid + '_.+')
+        && isValidLead(request.resource.data);
+      allow update: if isDocOwner()
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && isValidLead(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /chat_messages/{msgId} {
+      allow get, list: if isDocOwner();
+      allow create: if isCreatingOwnDoc()
+        && isValidChatMessage(request.resource.data)
+        && isOwnLead(request.resource.data.leadId);
+      allow update: if false;
+      allow delete: if isDocOwner();
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

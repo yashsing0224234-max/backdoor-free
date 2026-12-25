@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BackdoorFree — Free Startup Matches &amp; Founder Outreach</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap" rel="stylesheet" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23d93025'/%3E%3Cpath d='M9 23L22 10M22 10H12M22 10V20' stroke='%23fff' stroke-width='2.8' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Hero Sky Banner -->
+  <div class="hero-sky">
+    <div class="container">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">↗</div>
+          <span class="brand-name">BackdoorFree</span>
+          <span class="brand-tag">100% Free</span>
+        </div>
+
+        <nav class="nav-tabs" aria-label="Main navigation">
+          <button class="nav-tab active" data-view="matches">Matches</button>
+          <button class="nav-tab" data-view="pipeline">Pipeline (<span id="navPipelineCount">4</span>)</button>
+          <button class="nav-tab" data-view="resume">Resume</button>
+          <button class="nav-tab" data-view="automation">Automation</button>
+        </nav>
+
+        <div id="authArea" class="toolbar-group">
+          <button class="btn btn-sm btn-primary" id="btnSignIn" type="button">Sign in with Google</button>
+        </div>
+      </header>
+
+      <div id="authBanner" class="hidden" style="margin-bottom:14px; padding:10px 14px; border-radius:12px; background:var(--amber-bg); border:1px solid var(--amber-border); color:var(--amber-ink); font-size:12.5px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+        <span id="authBannerText">Sign-in popup blocked? Open this app directly in a new browser tab to sign in with Google.</span>
+        <a id="authStandaloneLink" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary">Open in Browser to Sign In</a>
+      </div>
+
+      <div class="hero-main">
+        <div>
+          <div class="hero-title-row">
+            <div class="logo-cluster" id="logoCluster" aria-hidden="true">
+              <div class="squircle skeleton"></div>
+              <div class="squircle skeleton"></div>
+              <div class="squircle skeleton"></div>
+            </div>
+            <h1 class="hero-title" id="heroTitle">Find startups that would hire you</h1>
+          </div>
+          <p class="hero-sub" id="heroSub">
+            Live startup discovery, GitHub &amp; resume parsing, email checks, chat-edited drafts, and automated Gmail follow-ups — free forever.
+          </p>
+        </div>
+
+        <button class="research-pill" id="btnOpenProfile" type="button">
+          <span class="avatar-dot" id="avatarDot">BF</span>
+          <span id="researchLabel">Your profile &amp; GitHub ›</span>
+        </button>
+      </div>
+
+      <!-- Quick-Start Onboarding Bar -->
+      <form class="quickstart-bar" id="quickstartForm" aria-label="Quick start matching">
+        <input id="quickstartInput" type="text" placeholder="LinkedIn URL, GitHub, portfolio, or your name" aria-label="LinkedIn URL, GitHub username, portfolio, or name" />
+        <span class="quickstart-divider">or</span>
+        <label class="btn btn-sm" style="cursor:pointer;">
+          PDF Resume
+          <input id="heroResumeInput" type="file" accept=".pdf,.txt,.md" hidden />
+        </label>
+        <button class="btn btn-primary" type="submit" id="btnQuickstartGo">Find my matches →</button>
+      </form>
+    </div>
+  </div>
+
+  <main class="container">
+    <!-- VIEW 1: MATCHES -->
+    <section id="view-matches" class="view-section">
+      <div class="toolbar">
+        <div class="toolbar-group">
+          <button class="btn btn-primary" id="btnDiscoverLive" type="button">↻ Find live startups</button>
+          <button class="btn" id="btnOpenScrape" type="button">Paste URL</button>
+          <button class="btn" id="btnOpenAdd" type="button">+ Add startup</button>
+          <label class="btn" style="cursor:pointer;">
+            Upload Resume PDF
+            <input id="resumeFileInput" type="file" accept=".pdf,.txt,.md" hidden />
+          </label>
+        </div>
+        <div class="toolbar-group" style="flex:1; justify-content:flex-end;">
+          <input class="input search-input" id="searchInput" type="search" placeholder="Search startup, role, email..." aria-label="Search startups" />
+        </div>
+      </div>
+
+      <div class="toolbar-group" style="margin-bottom: 14px; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none;">
+        <button class="chip active" data-filter="all">All (<span id="cAll">0</span>)</button>
+        <button class="chip" data-filter="has_email">Has email (<span id="cEmail">0</span>)</button>
+        <button class="chip" data-filter="claimed">Claimed (<span id="cClaimed">0</span>)</button>
+        <button class="chip" data-filter="sent">Sent (<span id="cSent">0</span>)</button>
+        <button class="chip" data-filter="replied">Replied (<span id="cReplied">0</span>)</button>
+      </div>
+
+      <div class="workspace">
+        <!-- Left Match List -->
+        <div class="card">
+          <div class="list-header">
+            <div><strong id="claimedSummary">Loading matches…</strong> <span id="signedInHint" style="color:var(--ink-muted)"></span></div>
+            <button class="btn btn-sm" id="btnClaimAll" type="button">Claim all</button>
+          </div>
+          <div id="matchList">
+            <!-- Initial smooth skeletons prevent empty flash -->
+            <div class="match-row" style="cursor:default;"><div class="company-logo skeleton"></div><div class="match-body" style="display:flex;flex-direction:column;gap:8px;"><div class="skeleton" style="height:16px;width:45%;"></div><div class="skeleton" style="height:12px;width:75%;"></div><div class="skeleton" style="height:12px;width:60%;"></div></div></div>
+            <div class="match-row" style="cursor:default;"><div class="company-logo skeleton"></div><div class="match-body" style="display:flex;flex-direction:column;gap:8px;"><div class="skeleton" style="height:16px;width:38%;"></div><div class="skeleton" style="height:12px;width:70%;"></div><div class="skeleton" style="height:12px;width:55%;"></div></div></div>
+            <div class="match-row" style="cursor:default;"><div class="company-logo skeleton"></div><div class="match-body" style="display:flex;flex-direction:column;gap:8px;"><div class="skeleton" style="height:16px;width:42%;"></div><div class="skeleton" style="height:12px;width:68%;"></div><div class="skeleton" style="height:12px;width:50%;"></div></div></div>
+          </div>
+          <div class="dark-footer-bar">
+            <div>
+              <div style="font-weight:700; font-size:14px;">Unlimited daily matches · $0 forever</div>
+              <div style="font-size:12px; opacity:0.78;">Scans fresh startup hiring posts anytime you click.</div>
+            </div>
+            <div class="toolbar-group">
+              <button class="btn btn-sm" id="btnFooterLive" type="button" style="background:#fff;color:#111;border-color:#fff;">Scan live now</button>
+              <button class="btn btn-sm" id="btnFooterExport" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">Export CSV</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Sticky Composer (Desktop) -->
+        <aside class="composer-sticky" id="composerMount">
+          <div class="card" style="padding:28px; display:flex; flex-direction:column; gap:12px;">
+            <div class="skeleton" style="height:16px;width:55%;"></div>
+            <div class="skeleton" style="height:36px;width:100%;"></div>
+            <div class="skeleton" style="height:140px;width:100%;"></div>
+            <div class="skeleton" style="height:44px;width:100%;border-radius:999px;"></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- VIEW 2: PIPELINE DASHBOARD -->
+    <section id="view-pipeline" class="view-section hidden">
+      <div class="toolbar">
+        <div>
+          <h2 style="margin:0; font-family:var(--font-serif); font-size:28px; font-weight:500;">Outreach Pipeline</h2>
+          <p style="margin:3px 0 0; color:var(--ink-muted); font-size:13px;">Manage drafts, track Day 4 &amp; Day 8 follow-ups, and export to Google Sheets.</p>
+        </div>
+        <button class="btn btn-primary" id="btnExportCsv" type="button">Export CSV for Google Sheet</button>
+      </div>
+      <div class="stats-grid" id="pipelineStats"></div>
+      <div class="card">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Startup / Role</th>
+                <th>Contact Email &amp; MX</th>
+                <th>Source &amp; Fit</th>
+                <th>Status &amp; Follow-up</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="pipelineTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: 1-PAGE STARTUP RESUME BUILDER -->
+    <section id="view-resume" class="view-section hidden">
+      <div class="toolbar no-print">
+        <div>
+          <h2 style="margin:0; font-family:var(--font-serif); font-size:28px; font-weight:500;">One-Page Startup Resume</h2>
+          <p style="margin:3px 0 0; color:var(--ink-muted); font-size:13px;">Synced from your profile, GitHub &amp; uploaded PDF. Print straight to clean PDF.</p>
+        </div>
+        <div class="toolbar-group">
+          <label class="btn" style="cursor:pointer;">
+            Upload Resume PDF
+            <input id="resumeTabFileInput" type="file" accept=".pdf,.txt,.md" hidden />
+          </label>
+          <button class="btn btn-primary" id="btnPrintResume" type="button">Print / Save as PDF</button>
+        </div>
+      </div>
+
+      <div class="resume-grid">
+        <div class="card resume-controls" style="padding:18px; display:flex; flex-direction:column; gap:12px;">
+          <div class="field"><label for="res_full_name">Full Name</label><input id="res_full_name" class="input" data-res-field="full_name" placeholder="Your full name" maxlength="120" /></div>
+          <div class="field"><label for="res_email">Email</label><input id="res_email" class="input" data-res-field="email" placeholder="you@example.com" maxlength="254" /></div>
+          <div class="field"><label for="res_portfolio">GitHub / Portfolio URL</label><input id="res_portfolio" class="input" data-res-field="portfolio_url" placeholder="https://github.com/yourhandle" maxlength="500" /></div>
+          <div class="field"><label for="res_linkedin">LinkedIn URL</label><input id="res_linkedin" class="input" data-res-field="linkedin_url" placeholder="https://linkedin.com/in/yourhandle" maxlength="500" /></div>
+          <div class="field"><label for="res_headline">Headline / Summary</label><textarea id="res_headline" class="textarea" rows="3" data-res-field="headline" placeholder="CS student building Python APIs and web apps." maxlength="400"></textarea></div>
+          <div class="field"><label for="res_skills">Skills (comma-separated)</label><input id="res_skills" class="input" data-res-field="skills" placeholder="Python, C, Web Dev, APIs, SQL" maxlength="500" /></div>
+          <div class="field"><label for="res_edu">Education</label><input id="res_edu" class="input" data-res-field="education" placeholder="B.Tech in Computer Science" maxlength="250" /></div>
+          <div class="field"><label for="res_proof">Proof of Work / Key Highlights</label><textarea id="res_proof" class="textarea" rows="3" data-res-field="proof" placeholder="Built X using Y, improving Z..." maxlength="1000"></textarea></div>
+          <button class="btn btn-primary" id="btnSaveResumeProfile" type="button">Save to profile</button>
+        </div>
+        <div class="resume-paper" id="resumePreview"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 4: FREE AUTOMATION -->
+    <section id="view-automation" class="view-section hidden">
+      <div class="toolbar">
+        <div>
+          <h2 style="margin:0; font-family:var(--font-serif); font-size:28px; font-weight:500;">Free Gmail Automation</h2>
+          <p style="margin:3px 0 0; color:var(--ink-muted); font-size:13px;">Automated sending, Day 4 &amp; Day 8 in-thread follow-ups, and reply alerts — running free in your own Google account.</p>
+        </div>
+      </div>
+
+      <div class="workspace">
+        <div class="card" style="padding:20px; display:flex; flex-direction:column; gap:14px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <div>
+              <h3 style="margin:0; font-size:16px;">Google Apps Script ($0 Forever)</h3>
+              <p style="margin:3px 0 0; font-size:12.5px; color:var(--ink-muted);">Sends approved rows from your Gmail, sends follow-ups in the same thread, stops on reply, and alerts you.</p>
+            </div>
+            <div class="toolbar-group">
+              <button class="btn btn-sm btn-primary" id="btnCopyAppsScript" type="button">Copy script</button>
+              <button class="btn btn-sm" id="btnAutoExportCsv" type="button">Download Sheet CSV</button>
+            </div>
+          </div>
+
+          <ol style="margin:0; padding-left:18px; font-size:12.5px; color:var(--ink-muted); line-height:1.65;">
+            <li>Click <strong>Download Sheet CSV</strong> and import it into a new Google Sheet.</li>
+            <li>In Google Sheets, open <strong>Extensions → Apps Script</strong> and paste the script below.</li>
+            <li>Change <code>Approved</code> to <code>YES</code> only for startups you want to email.</li>
+            <li>Run <code>sendApprovedAndFollowUps</code> once to authorize Gmail, then add an hourly Time-driven Trigger.</li>
+          </ol>
+
+          <div class="code-block" id="appsScriptCode">Loading script...</div>
+        </div>
+
+        <div class="card" style="padding:20px; display:flex; flex-direction:column; gap:14px;">
+          <h3 style="margin:0; font-size:16px;">Follow-up Schedule</h3>
+          <p style="margin:0; font-size:12.5px; color:var(--ink-muted);">Customize your daily cap and follow-up spacing used in the Apps Script.</p>
+          <div class="field-grid">
+            <div class="field"><label for="cfgDailyLimit">Daily send cap</label><input class="input" id="cfgDailyLimit" type="number" min="1" max="30" value="10" /></div>
+            <div class="field"><label for="cfgF1Days">Follow-up 1 (days)</label><input class="input" id="cfgF1Days" type="number" min="1" max="14" value="4" /></div>
+          </div>
+          <div class="field"><label for="cfgF2Days">Follow-up 2 (days)</label><input class="input" id="cfgF2Days" type="number" min="2" max="30" value="8" /></div>
+          <button class="btn btn-primary" id="btnRefreshScript" type="button">Update script</button>
+
+          <hr style="border:none; border-top:1px solid var(--border); width:100%; margin:4px 0;" />
+          <div>
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+              <h3 style="margin:0; font-size:15px;">Optional AI Writer (Free Key)</h3>
+              <span id="aiModeBadge" class="pill pill-gray">Offline engine</span>
+            </div>
+            <p style="margin:4px 0 0; font-size:12px; color:var(--ink-muted);">Bring a free key from Google AI Studio or Groq for custom LLM rewrites &amp; chat edits. Kept only in memory for this tab — never saved to the server or database.</p>
+          </div>
+          <div class="field-grid">
+            <div class="field">
+              <label for="aiProviderSelect">Provider</label>
+              <select class="select" id="aiProviderSelect">
+                <option value="none">Built-in (No key)</option>
+                <option value="gemini">Google Gemini (Free)</option>
+                <option value="groq">Groq Llama (Free)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="aiKeyInput">API Key (session only)</label>
+              <input class="input" id="aiKeyInput" type="password" placeholder="Paste free key..." autocomplete="off" />
+            </div>
+          </div>
+          <button class="btn btn-sm" id="btnApplyAiKey" type="button">Activate for this session</button>
+          <div style="font-size:12px; color:var(--ink-muted); padding-top:8px; border-top:1px solid var(--border);">
+            Tip: Keep daily outreach under 10–15 relevant startups for high reply rates and healthy Gmail deliverability.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="footer-note">
+      <div>BackdoorFree · Skip the application pile and write straight to founders.</div>
+      <div>Every email waits for your approval before sending.</div>
+    </footer>
+  </main>
+
+  <!-- MOBILE SLIDE-UP COMPOSER DRAWER -->
+  <div class="mobile-drawer" id="mobileComposerDrawer" role="dialog" aria-modal="true" aria-label="Edit email draft">
+    <div class="mobile-drawer-panel">
+      <div class="mobile-drawer-bar">
+        <strong style="font-size:14px;">Edit &amp; send draft</strong>
+        <button class="btn btn-sm" id="btnCloseMobileDrawer" type="button">Done</button>
+      </div>
+      <div id="mobileComposerMount" style="padding:10px;"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: Profile, GitHub Research & Preferences (sticky header & footer!) -->
+  <div class="modal-backdrop" id="profileModal" role="dialog" aria-modal="true" aria-labelledby="profileModalTitle">
+    <div class="modal">
+      <div class="modal-head">
+        <h2 id="profileModalTitle">Your profile &amp; GitHub</h2>
+        <button class="btn btn-sm" data-close="profileModal" type="button">Close</button>
+      </div>
+      <form id="profileForm" style="display:flex; flex-direction:column; flex:1; overflow:hidden;">
+        <div class="modal-body">
+          <!-- Free GitHub Auto-Research -->
+          <div class="github-box">
+            <div style="font-size:12px; font-weight:700; color:var(--blue-ink);">Auto-fill from public GitHub (instant &amp; free)</div>
+            <div style="display:flex; gap:6px;">
+              <input class="input" id="ghHandleInput" type="text" placeholder="GitHub username or URL (e.g. torvalds)" />
+              <button class="btn btn-sm btn-primary" id="btnResearchGh" type="button">Pull profile</button>
+            </div>
+            <div id="pulledReposBox" class="hidden" style="display:flex; flex-direction:column; gap:6px; margin-top:4px;"></div>
+          </div>
+
+          <div class="field-grid">
+            <div class="field"><label for="pf_first_name">First name</label><input id="pf_first_name" class="input" name="first_name" placeholder="Yash" maxlength="80" required /></div>
+            <div class="field"><label for="pf_full_name">Full name (sign-off)</label><input id="pf_full_name" class="input" name="full_name" placeholder="Yash Singh" maxlength="120" required /></div>
+          </div>
+          <div class="field-grid">
+            <div class="field"><label for="pf_role_target">Target role</label><input id="pf_role_target" class="input" name="role_target" placeholder="Software Engineer Intern" maxlength="120" /></div>
+            <div class="field">
+              <label for="pf_exp">Experience level</label>
+              <select id="pf_exp" class="select" name="experience_level">
+                <option value="intern">Intern / Student</option>
+                <option value="entry">Entry-level / New Grad</option>
+                <option value="junior">1–2 Years</option>
+                <option value="mid">Mid / Senior</option>
+              </select>
+            </div>
+          </div>
+          <div class="field"><label for="pf_skills">Skills (comma-separated)</label><input id="pf_skills" class="input" name="skills" placeholder="Python, C, Web Development, APIs, DSA" maxlength="500" /></div>
+          <div class="field-grid">
+            <div class="field"><label for="pf_loc">Location preference</label><input id="pf_loc" class="input" name="location_pref" placeholder="Remote India / Remote Anywhere" maxlength="120" /></div>
+            <div class="field"><label for="pf_visa">Visa / work auth status</label><input id="pf_visa" class="input" name="visa_status" placeholder="No sponsorship needed" maxlength="160" /></div>
+          </div>
+          <div class="field"><label for="pf_headline">Short intro headline</label><input id="pf_headline" class="input" name="headline" maxlength="400" /></div>
+          <div class="field"><label for="pf_proof">Best project / proof of work (1 sentence)</label><textarea id="pf_proof" class="textarea" rows="2" name="proof" maxlength="1000"></textarea></div>
+          <div class="field-grid">
+            <div class="field"><label for="pf_portfolio">GitHub / portfolio URL</label><input id="pf_portfolio" class="input" name="portfolio_url" placeholder="https://github.com/..." maxlength="500" /></div>
+            <div class="field"><label for="pf_linkedin">LinkedIn URL</label><input id="pf_linkedin" class="input" name="linkedin_url" placeholder="https://linkedin.com/in/..." maxlength="500" /></div>
+          </div>
+          <label style="display:flex; align-items:center; gap:8px; font-size:12.5px; color:var(--ink-muted);">
+            <input type="checkbox" name="regenerate_drafts" checked />
+            Refresh uncustomized drafts after saving
+          </label>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" data-close="profileModal" type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit">Save profile</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: Scrape Startup URL -->
+  <div class="modal-backdrop" id="scrapeModal" role="dialog" aria-modal="true" aria-labelledby="scrapeTitle">
+    <div class="modal">
+      <div class="modal-head">
+        <h2 id="scrapeTitle">Inspect any startup URL</h2>
+        <button class="btn btn-sm" data-close="scrapeModal" type="button">Close</button>
+      </div>
+      <form id="scrapeForm" style="display:flex; flex-direction:column;">
+        <div class="modal-body">
+          <p style="margin:0; font-size:13px; color:var(--ink-muted);">Paste a startup homepage, contact page, or job link to extract public summary, emails, and MX status.</p>
+          <div class="field"><label for="sc_url">Startup / Job URL *</label><input id="sc_url" class="input" name="url" required placeholder="https://resend.com/careers" /></div>
+          <div class="field"><label for="sc_role">Target role (optional)</label><input id="sc_role" class="input" name="role" placeholder="Software Engineer Intern" /></div>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" data-close="scrapeModal" type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit">Fetch &amp; match</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: Add Startup Manually -->
+  <div class="modal-backdrop" id="addModal" role="dialog" aria-modal="true" aria-labelledby="addTitle">
+    <div class="modal">
+      <div class="modal-head">
+        <h2 id="addTitle">Add a startup manually</h2>
+        <button class="btn btn-sm" data-close="addModal" type="button">Close</button>
+      </div>
+      <form id="addForm" style="display:flex; flex-direction:column; flex:1; overflow:hidden;">
+        <div class="modal-body">
+          <div class="field-grid">
+            <div class="field"><label for="ad_company">Company *</label><input id="ad_company" class="input" name="company" maxlength="120" required /></div>
+            <div class="field"><label for="ad_domain">Domain</label><input id="ad_domain" class="input" name="domain" maxlength="180" placeholder="company.com" /></div>
+          </div>
+          <div class="field"><label for="ad_summary">What they build *</label><input id="ad_summary" class="input" name="summary" maxlength="400" required /></div>
+          <div class="field-grid">
+            <div class="field"><label for="ad_founder">Founder name</label><input id="ad_founder" class="input" name="founder" maxlength="120" /></div>
+            <div class="field"><label for="ad_email">Founder email</label><input id="ad_email" class="input" type="email" name="founder_email" maxlength="254" /></div>
+          </div>
+          <div class="field-grid">
+            <div class="field"><label for="ad_role">Target role *</label><input id="ad_role" class="input" name="role" maxlength="160" required placeholder="Backend Intern" /></div>
+            <div class="field"><label for="ad_loc">Location</label><input id="ad_loc" class="input" name="location" maxlength="120" value="Remote" /></div>
+          </div>
+          <div class="field"><label for="ad_reason">Why you fit / hook</label><textarea id="ad_reason" class="textarea" rows="2" name="reason" maxlength="600"></textarea></div>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" data-close="addModal" type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit">Add &amp; draft email</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: Live Discovery Progress -->
+  <div class="modal-backdrop" id="liveModal" role="dialog" aria-modal="true" aria-labelledby="liveTitle">
+    <div class="modal" style="max-width:460px;">
+      <div class="modal-head">
+        <h2 id="liveTitle">Finding startups hiring now</h2>
+        <button class="btn btn-sm" data-close="liveModal" type="button">Close</button>
+      </div>
+      <div class="modal-body" id="liveModalBody"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
