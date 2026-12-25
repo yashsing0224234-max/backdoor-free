@@ -1,12 +1,16 @@
 """Live FREE startup discovery, GitHub profile researcher, email extractor, and MX checker."""
 from __future__ import annotations
 
+import gzip
 import hashlib
 import html
 import json
 import re
+import threading
+import time as _time
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor as _TPE
 from typing import Any
 
 try:
@@ -18,6 +22,28 @@ except ImportError:
 UA = "Mozilla/5.0 (compatible; BackdoorFree/2.0; +startup-match-helper)"
 EMAIL_RE = re.compile(r"\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,12}\b")
 URL_RE = re.compile(r"https?://[^\s<>\")']+")
+
+# Thread-safe in-memory TTL cache for fast repeat scans & pagination
+_CACHE_LOCK = threading.Lock()
+_FEED_CACHE: dict[str, tuple[float, Any]] = {}
+_MX_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def _cache_get(key: str, ttl_seconds: float) -> Any:
+    with _CACHE_LOCK:
+        entry = _FEED_CACHE.get(key)
+        if entry and (_time.time() - entry[0]) < ttl_seconds:
+            return entry[1]
+    return None
+
+
+def _cache_set(key: str, value: Any) -> Any:
+    with _CACHE_LOCK:
+        if len(_FEED_CACHE) > 64:
+            _FEED_CACHE.clear()
+        _FEED_CACHE[key] = (_time.time(), value)
+    return value
+
 
 # Strictly ignore non-hiring / boilerplate / asset emails
 IGNORE_EMAIL_SUBSTR = (
@@ -64,10 +90,22 @@ SALARY_HINT_RE = re.compile(r"(\$[\d,]+|\d+k\b|lpa|equity|salary|comp(?:ensation
 LOCATION_HINT_RE = re.compile(r"\b(remote|hybrid|onsite|on-site|in-person|india|bengaluru|bangalore|mumbai|delhi|hyderabad|pune|usa|us only|canada|uk|london|europe|nyc|new york|sf|san francisco|bay area|berlin|worldwide|global|anywhere|apac|emea)\b", re.I)
 
 
-def _http_get_text(url: str, timeout: int = 12, max_bytes: int = 4_000_000) -> str:
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "text/html,application/json,*/*"})
+def _http_get_text(url: str, timeout: int = 8, max_bytes: int = 4_000_000) -> str:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": UA,
+            "Accept": "text/html,application/json,*/*",
+            "Accept-Encoding": "gzip",
+        },
+    )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read(max_bytes)
+        if (resp.headers.get("Content-Encoding") or "").lower() == "gzip":
+            try:
+                raw = gzip.decompress(raw)
+            except Exception:
+                pass
         charset = resp.headers.get_content_charset() or "utf-8"
         return raw.decode(charset, errors="ignore")
 
@@ -130,10 +168,14 @@ def check_mx(email_or_domain: str) -> dict[str, Any]:
         domain = re.sub(r"^https?://", "", target).split("/")[0].replace("www.", "")
     if not domain or "." not in domain:
         return {"domain": domain, "valid": False, "provider": "invalid", "records": []}
+    with _CACHE_LOCK:
+        cached = _MX_CACHE.get(domain)
+        if cached and (_time.time() - cached[0]) < 3600:
+            return cached[1]
     if not HAS_DNS:
         return {"domain": domain, "valid": None, "provider": "DNS unavailable", "records": []}
     try:
-        answers = dns.resolver.resolve(domain, "MX", lifetime=4.0)
+        answers = dns.resolver.resolve(domain, "MX", lifetime=1.8)
         records = sorted([(r.preference, str(r.exchange).rstrip(".").lower()) for r in answers])
         joined = " ".join(host for _, host in records)
         provider = "custom"
@@ -149,14 +191,19 @@ def check_mx(email_or_domain: str) -> dict[str, Any]:
             provider = "Email Forwarding"
         elif "fastmail" in joined:
             provider = "Fastmail"
-        return {
+        result = {
             "domain": domain,
             "valid": len(records) > 0,
             "provider": provider,
             "records": [h for _, h in records[:3]],
         }
     except Exception as exc:
-        return {"domain": domain, "valid": False, "provider": "No MX record", "records": [], "error": str(exc)[:100]}
+        result = {"domain": domain, "valid": False, "provider": "No MX record", "records": [], "error": str(exc)[:100]}
+    with _CACHE_LOCK:
+        if len(_MX_CACHE) > 500:
+            _MX_CACHE.clear()
+        _MX_CACHE[domain] = (_time.time(), result)
+    return result
 
 
 def extract_skills_from_text(text: str) -> list[str]:
@@ -476,20 +523,25 @@ def _make_id(source: str, key: str) -> str:
     return f"{source.lower().replace(' ', '_')}_{h}"
 
 
-def fetch_hn_who_is_hiring(profile: dict[str, Any], max_items: int = 18) -> list[dict[str, Any]]:
+def fetch_hn_who_is_hiring(profile: dict[str, Any], max_items: int = 16) -> list[dict[str, Any]]:
     """Fetch and cleanly parse real startup posts from the latest Ask HN: Who is hiring? thread."""
-    search_url = "https://hn.algolia.com/api/v1/search_by_date?query=%22Ask%20HN:%20Who%20is%20hiring%3F%22&tags=story&hitsPerPage=5"
-    data = json.loads(_http_get_text(search_url, timeout=10))
-    story_id = None
-    story_title = "HN Who is Hiring"
-    for hit in data.get("hits", []):
-        title = hit.get("title") or ""
-        if "who is hiring?" in title.lower() and (hit.get("num_comments") or 0) > 20:
-            story_id = hit.get("objectID")
-            story_title = title
-            break
-    if not story_id:
-        return []
+    story_meta = _cache_get("hn_latest_story", 1800)
+    if not story_meta:
+        search_url = "https://hn.algolia.com/api/v1/search_by_date?query=%22Ask%20HN:%20Who%20is%20hiring%3F%22&tags=story&hitsPerPage=5"
+        data = json.loads(_http_get_text(search_url, timeout=6))
+        story_id = None
+        story_title = "HN Who is Hiring"
+        for hit in data.get("hits", []):
+            title = hit.get("title") or ""
+            if "who is hiring?" in title.lower() and (hit.get("num_comments") or 0) > 20:
+                story_id = hit.get("objectID")
+                story_title = title
+                break
+        if not story_id:
+            return []
+        story_meta = (str(story_id), story_title)
+        _cache_set("hn_latest_story", story_meta)
+    story_id, story_title = story_meta
 
     queries = []
     want_india = "india" in (profile.get("location_pref") or "").lower()
@@ -500,22 +552,32 @@ def fetch_hn_who_is_hiring(profile: dict[str, Any], max_items: int = 18) -> list
         queries.append(f"{skill_tokens[0]} remote")
     queries.append("intern remote")
 
-    hits: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
-    for q in queries:
+    def _fetch_hn_q(q: str) -> list[dict[str, Any]]:
+        ck = f"hn_q:{story_id}:{q.lower()}"
+        cached_hits = _cache_get(ck, 900)
+        if cached_hits is not None:
+            return cached_hits
         comments_url = (
             f"https://hn.algolia.com/api/v1/search?tags=comment,story_{story_id}"
-            f"&query={urllib.parse.quote(q)}&hitsPerPage=35"
+            f"&query={urllib.parse.quote(q)}&hitsPerPage=30"
         )
-        try:
-            cdata = json.loads(_http_get_text(comments_url, timeout=10))
-            for c in cdata.get("hits", []):
-                cid = str(c.get("objectID") or "")
-                if cid and cid not in seen_ids:
-                    seen_ids.add(cid)
-                    hits.append(c)
-        except Exception:
-            continue
+        cdata = json.loads(_http_get_text(comments_url, timeout=6))
+        q_hits = cdata.get("hits", [])
+        return _cache_set(ck, q_hits)
+
+    hits: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    with _TPE(max_workers=len(queries)) as pool:
+        futs = [pool.submit(_fetch_hn_q, q) for q in queries]
+        for fut in futs:
+            try:
+                for c in fut.result(timeout=7):
+                    cid = str(c.get("objectID") or "")
+                    if cid and cid not in seen_ids:
+                        seen_ids.add(cid)
+                        hits.append(c)
+            except Exception:
+                continue
 
     results: list[dict[str, Any]] = []
     for c in hits:
@@ -598,8 +660,10 @@ def fetch_hn_who_is_hiring(profile: dict[str, Any], max_items: int = 18) -> list
 
 def fetch_remotive_jobs(profile: dict[str, Any], max_items: int = 8) -> list[dict[str, Any]]:
     """Fetch live remote engineering jobs from Remotive's free public API."""
-    url = "https://remotive.com/api/remote-jobs?category=software-dev&limit=35"
-    data = json.loads(_http_get_text(url, timeout=10))
+    url = "https://remotive.com/api/remote-jobs?category=software-dev&limit=25"
+    data = _cache_get("remotive_raw", 900)
+    if data is None:
+        data = _cache_set("remotive_raw", json.loads(_http_get_text(url, timeout=6)))
     results: list[dict[str, Any]] = []
     for job in data.get("jobs", []):
         company = (job.get("company_name") or "").strip()
@@ -644,10 +708,13 @@ def fetch_remotive_jobs(profile: dict[str, Any], max_items: int = 8) -> list[dic
 def fetch_arbeitnow_jobs(profile: dict[str, Any], max_items: int = 6) -> list[dict[str, Any]]:
     """Fetch live remote/visa jobs from Arbeitnow's free public API."""
     url = "https://www.arbeitnow.com/api/job-board-api?page=1"
-    data = json.loads(_http_get_text(url, timeout=12))
-    want_visa = "visa" in (profile.get("visa_status") or "").lower() or "sponsor" in (profile.get("visa_status") or "").lower()
+    data = _cache_get("arbeitnow_raw", 900)
+    if data is None:
+        data = _cache_set("arbeitnow_raw", json.loads(_http_get_text(url, timeout=7)))
+    visa_low = (profile.get("visa_status") or "").lower()
+    want_visa = ("visa" in visa_low or "sponsor" in visa_low) and "no sponsor" not in visa_low and "no visa" not in visa_low
     results: list[dict[str, Any]] = []
-    for job in data.get("data", [])[:120]:
+    for job in data.get("data", [])[:80]:
         if want_visa and not job.get("visa_sponsorship"):
             continue
         if not want_visa and not job.get("remote"):
@@ -692,8 +759,11 @@ def fetch_jobicy_jobs(profile: dict[str, Any], max_items: int = 8) -> list[dict[
     """Fetch live remote jobs from Jobicy's free public API."""
     skills = [s.strip().lower() for s in (profile.get("skills") or "python").split(",") if s.strip()]
     tag = urllib.parse.quote(skills[0] if skills else "dev")
-    url = f"https://jobicy.com/api/v2/remote-jobs?count=20&tag={tag}"
-    data = json.loads(_http_get_text(url, timeout=10))
+    ck = f"jobicy_raw:{tag}"
+    data = _cache_get(ck, 900)
+    if data is None:
+        url = f"https://jobicy.com/api/v2/remote-jobs?count=16&tag={tag}"
+        data = _cache_set(ck, json.loads(_http_get_text(url, timeout=6)))
     results: list[dict[str, Any]] = []
     for job in data.get("jobs", []):
         company = (job.get("companyName") or "").strip()
@@ -735,23 +805,21 @@ def fetch_jobicy_jobs(profile: dict[str, Any], max_items: int = 8) -> list[dict[
     return results[:max_items]
 
 
-# Simple in-memory TTL cache for YC Hiring JSON (1,468+ startups, refreshed every 30 min)
-import time as _time
-from concurrent.futures import ThreadPoolExecutor as _TPE
-
 _YC_CACHE: dict[str, Any] = {"ts": 0.0, "data": []}
 _YC_TTL_SECONDS = 1800
 
 
 def _load_yc_hiring() -> list[dict[str, Any]]:
     now = _time.time()
-    if _YC_CACHE["data"] and (now - _YC_CACHE["ts"]) < _YC_TTL_SECONDS:
-        return _YC_CACHE["data"]
-    raw = _http_get_text("https://yc-oss.github.io/api/companies/hiring.json", timeout=14, max_bytes=6_000_000)
+    with _CACHE_LOCK:
+        if _YC_CACHE["data"] and (now - _YC_CACHE["ts"]) < _YC_TTL_SECONDS:
+            return _YC_CACHE["data"]
+    raw = _http_get_text("https://yc-oss.github.io/api/companies/hiring.json", timeout=9, max_bytes=6_000_000)
     data = json.loads(raw)
     if isinstance(data, list):
-        _YC_CACHE["data"] = data
-        _YC_CACHE["ts"] = now
+        with _CACHE_LOCK:
+            _YC_CACHE["data"] = data
+            _YC_CACHE["ts"] = now
         return data
     return []
 
@@ -866,10 +934,14 @@ def fetch_yc_hiring_startups(profile: dict[str, Any], max_items: int = 16, offse
     return scored[offset:offset + max_items], len(companies)
 
 
-def fetch_himalayas_jobs(profile: dict[str, Any], max_items: int = 12, offset: int = 0) -> tuple[list[dict[str, Any]], int]:
+def fetch_himalayas_jobs(profile: dict[str, Any], max_items: int = 10, offset: int = 0) -> tuple[list[dict[str, Any]], int]:
     """Fetch paginated live remote jobs from Himalayas (125,000+ total remote openings)."""
-    url = f"https://himalayas.app/jobs/api?limit=30&offset={max(0, offset)}"
-    data = json.loads(_http_get_text(url, timeout=12))
+    safe_off = max(0, offset)
+    ck = f"himalayas_raw:{safe_off}"
+    data = _cache_get(ck, 600)
+    if data is None:
+        url = f"https://himalayas.app/jobs/api?limit=20&offset={safe_off}"
+        data = _cache_set(ck, json.loads(_http_get_text(url, timeout=7)))
     total_count = int(data.get("totalCount") or 0)
     results: list[dict[str, Any]] = []
     for job in data.get("jobs", []):
@@ -918,8 +990,11 @@ def fetch_himalayas_jobs(profile: dict[str, Any], max_items: int = 12, offset: i
 
 def fetch_remoteok_jobs(profile: dict[str, Any], max_items: int = 8, offset: int = 0) -> list[dict[str, Any]]:
     """Fetch live remote startup roles from RemoteOK's public JSON API."""
-    raw = _http_get_text("https://remoteok.com/api", timeout=12, max_bytes=3_000_000)
-    data = json.loads(raw)
+    data = _cache_get("remoteok_raw", 900)
+    if data is None:
+        raw = _http_get_text("https://remoteok.com/api", timeout=8, max_bytes=3_000_000)
+        parsed = json.loads(raw)
+        data = _cache_set("remoteok_raw", parsed if isinstance(parsed, list) else [])
     if not isinstance(data, list):
         return []
     jobs = [j for j in data[1:] if isinstance(j, dict)]
@@ -969,39 +1044,44 @@ def fetch_remoteok_jobs(profile: dict[str, Any], max_items: int = 8, offset: int
 def discover_startups(
     profile: dict[str, Any],
     sources: list[str] | None = None,
-    limit: int = 24,
+    limit: int = 16,
     offset: int = 0,
 ) -> dict[str, Any]:
-    """Scan up to 7 live free startup & remote job APIs in parallel with offset pagination."""
-    chosen = sources or ["yc", "hn", "himalayas", "remoteok", "jobicy", "remotive", "arbeitnow"]
+    """Scan live free startup & remote job APIs in parallel with caching & offset pagination."""
+    visa_low = (profile.get("visa_status") or "").lower()
+    want_visa = ("visa" in visa_low or "sponsor" in visa_low) and "no sponsor" not in visa_low and "no visa" not in visa_low
+    default_sources = ["yc", "hn", "himalayas", "remoteok", "jobicy", "remotive"]
+    if want_visa:
+        default_sources.append("arbeitnow")
+    chosen = sources or default_sources
     collected: list[dict[str, Any]] = []
     source_stats: dict[str, Any] = {}
     source_totals: dict[str, int] = {}
 
     def _run_hn():
-        return ("hn", fetch_hn_who_is_hiring(profile, max_items=16), 0)
+        return ("hn", fetch_hn_who_is_hiring(profile, max_items=12), 0)
 
     def _run_yc():
-        items, total = fetch_yc_hiring_startups(profile, max_items=14, offset=offset)
+        items, total = fetch_yc_hiring_startups(profile, max_items=10, offset=offset)
         return ("yc", items, total)
 
     def _run_him():
         # Page further into Himalayas' 125K+ jobs on Load more!
         him_offset = offset * 2
-        items, total = fetch_himalayas_jobs(profile, max_items=10, offset=him_offset)
+        items, total = fetch_himalayas_jobs(profile, max_items=8, offset=him_offset)
         return ("himalayas", items, total)
 
     def _run_rok():
-        return ("remoteok", fetch_remoteok_jobs(profile, max_items=8, offset=offset), 0)
+        return ("remoteok", fetch_remoteok_jobs(profile, max_items=6, offset=offset), 0)
 
     def _run_jobicy():
-        return ("jobicy", fetch_jobicy_jobs(profile, max_items=6), 0)
+        return ("jobicy", fetch_jobicy_jobs(profile, max_items=5), 0)
 
     def _run_remotive():
-        return ("remotive", fetch_remotive_jobs(profile, max_items=8), 0)
+        return ("remotive", fetch_remotive_jobs(profile, max_items=6), 0)
 
     def _run_arbeitnow():
-        return ("arbeitnow", fetch_arbeitnow_jobs(profile, max_items=6), 0)
+        return ("arbeitnow", fetch_arbeitnow_jobs(profile, max_items=5), 0)
 
     runners = []
     if "yc" in chosen:
@@ -1016,14 +1096,14 @@ def discover_startups(
         runners.append(("jobicy", _run_jobicy))
     if "remotive" in chosen and offset == 0:
         runners.append(("remotive", _run_remotive))
-    if "arbeitnow" in chosen and offset == 0:
+    if "arbeitnow" in chosen and offset == 0 and (want_visa or (sources is not None and len(sources) == 1)):
         runners.append(("arbeitnow", _run_arbeitnow))
 
-    with _TPE(max_workers=min(7, max(1, len(runners)))) as pool:
+    with _TPE(max_workers=min(6, max(1, len(runners)))) as pool:
         futures = {name: pool.submit(fn) for name, fn in runners}
         for name, fut in futures.items():
             try:
-                src, items, total = fut.result(timeout=18)
+                src, items, total = fut.result(timeout=10)
                 collected.extend(items)
                 source_stats[src] = len(items)
                 if total:

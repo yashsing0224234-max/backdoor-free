@@ -17,6 +17,7 @@ import {
   query,
   setDoc,
   where,
+  writeBatch,
 } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
 
 // Normalize 127.0.0.1 to localhost before Firebase Auth runs
@@ -59,6 +60,8 @@ const state = {
   activeSourceFilter: "all",
   nextOffset: 0,
   totals: { yc: 1468, himalayas: 125427 },
+  isDiscovering: false,
+  isLoadingMore: false,
 };
 
 const SLOP_PHRASES = [
@@ -203,12 +206,12 @@ function logoHtml(lead, cls = "company-logo", extraStyle = "") {
   const letter = esc((lead.company || "?").slice(0, 1).toUpperCase());
   const directLogo = safeHttpUrl(lead.logo_url);
   if (directLogo) {
-    return `<div class="${cls}" style="background:${bg};color:${fg};${extraStyle}" title="${esc(lead.company)}"><img src="${esc(directLogo)}" alt="" loading="lazy" onerror="this.remove();this.parentElement.textContent='${letter}';" /></div>`;
+    return `<div class="${cls}" style="background:${bg};color:${fg};${extraStyle}" title="${esc(lead.company)}"><img src="${esc(directLogo)}" alt="" loading="lazy" decoding="async" onerror="this.remove();this.parentElement.textContent='${letter}';" /></div>`;
   }
   const domain = (lead.domain || "").replace(/[^a-zA-Z0-9.-]/g, "");
   if (domain && domain.includes(".")) {
     const src = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`;
-    return `<div class="${cls}" style="background:${bg};color:${fg};${extraStyle}" title="${esc(lead.company)}"><img src="${src}" alt="" loading="lazy" onerror="this.remove();this.parentElement.textContent='${letter}';" /></div>`;
+    return `<div class="${cls}" style="background:${bg};color:${fg};${extraStyle}" title="${esc(lead.company)}"><img src="${src}" alt="" loading="lazy" decoding="async" onerror="this.remove();this.parentElement.textContent='${letter}';" /></div>`;
   }
   return `<div class="${cls}" style="background:${bg};color:${fg};${extraStyle}" title="${esc(lead.company)}">${letter}</div>`;
 }
@@ -372,6 +375,25 @@ async function saveLeadDoc(lead) {
     return docId;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `leads/${docId}`);
+  }
+}
+
+async function saveLeadsBatch(leads) {
+  if (!leads || !leads.length) return;
+  const user = await ensureSignedIn();
+  const batch = writeBatch(db);
+  const chunk = leads.slice(0, 400);
+  for (const lead of chunk) {
+    const docId = scopedLeadId(lead.id, user.uid);
+    const payload = cleanLeadForFirestore(lead, user.uid);
+    batch.set(doc(db, "leads", docId), payload);
+    lead.id = docId;
+    lead.ownerId = user.uid;
+  }
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, "leads/batch");
   }
 }
 
@@ -952,11 +974,12 @@ function renderAll() {
 }
 
 async function runLiveDiscovery(extraNote = "", chosenSources = null) {
+  if (state.isDiscovering) return;
+  state.isDiscovering = true;
+  const t0 = performance.now();
   const noteText = typeof extraNote === "string" ? extraNote : "";
   const isSingle = Array.isArray(chosenSources) && chosenSources.length === 1;
-  const sources = Array.isArray(chosenSources) && chosenSources.length
-    ? chosenSources
-    : ["yc", "hn", "himalayas", "remoteok", "jobicy", "remotive", "arbeitnow"];
+  const sources = Array.isArray(chosenSources) && chosenSources.length ? chosenSources : null;
   if (!isSingle) state.activeSourceFilter = "all";
   const sourceLabels = {
     yc: "YC Hiring (1,468)",
@@ -981,22 +1004,25 @@ async function runLiveDiscovery(extraNote = "", chosenSources = null) {
   `;
   body.innerHTML = stepHtml("done", "active", "");
   try {
+    const reqBody = { profile: state.profile, limit: 16, offset: 0 };
+    if (sources) reqBody.sources = sources;
     const res = await api("/api/search-startups", {
       method: "POST",
-      body: JSON.stringify({ profile: state.profile, sources, limit: 24, offset: 0 }),
+      body: JSON.stringify(reqBody),
     });
     body.innerHTML = stepHtml("done", "done", "done");
-    if (!isSingle) state.nextOffset = res.next_offset || 24;
+    if (!isSingle) state.nextOffset = res.next_offset || 16;
     if (res.totals && Object.keys(res.totals).length) state.totals = { ...state.totals, ...res.totals };
 
     if (state.user) {
-      for (const l of res.leads) await saveLeadDoc(l);
+      await saveLeadsBatch(res.leads);
     } else {
       state.sampleLeads = [...res.leads, ...state.sampleLeads.filter((s) => !res.leads.some((n) => n.id === s.id))];
     }
     if (res.leads.length) state.selectedId = res.leads[0].id;
     renderAll();
 
+    const elapsed = ((performance.now() - t0) / 1000).toFixed(1);
     const withEmail = res.leads.filter((l) => (l.founder_email || "").includes("@")).length;
     const summaryParts = [];
     if (res.stats.yc) summaryParts.push(`${res.stats.yc} YC startups`);
@@ -1009,26 +1035,30 @@ async function runLiveDiscovery(extraNote = "", chosenSources = null) {
     const ycTotal = state.totals.yc ? state.totals.yc.toLocaleString() : "1,468";
     const himTotal = state.totals.himalayas ? `${Math.round(state.totals.himalayas / 1000)}K+` : "125K+";
     const subEl = document.getElementById("footerCountSub");
-    if (subEl) subEl.textContent = `${ycTotal} YC startups + ${himTotal} remote jobs available — keep clicking Load more.`;
+    if (subEl) subEl.textContent = `${ycTotal} YC startups + ${himTotal} remote jobs available — tap Load more for the next batch.`;
 
     body.innerHTML = `
       <div style="display:flex;flex-direction:column;gap:12px;">
-        <div style="font-size:15px;font-weight:700;color:var(--green-ink);">✓ Loaded ${res.leads.length} top matches (${withEmail} with public emails)</div>
+        <div style="font-size:15px;font-weight:700;color:var(--green-ink);">✓ Loaded ${res.leads.length} top matches in ${elapsed}s (${withEmail} with public emails)</div>
         <div style="color:var(--ink-muted);font-size:13px;">${esc(summaryParts.join(" · ") || "Fresh openings ranked by fit.")}</div>
         <div style="color:var(--ink-faint);font-size:12px;">Pool: ${ycTotal} hiring YC startups · ${himTotal} live remote jobs. Tap "Load more startups →" anytime for the next page.</div>
         ${noteText ? `<div style="padding:10px 12px;border-radius:10px;background:var(--amber-bg);border:1px solid var(--amber-border);color:var(--amber-ink);font-size:12.5px;line-height:1.45;">${esc(noteText)}</div>` : ""}
         <button class="btn btn-primary" type="button" onclick="document.getElementById('liveModal').classList.remove('open')">View matches</button>
       </div>
     `;
-    toast(`Loaded ${res.leads.length} live matches!`);
+    toast(`Loaded ${res.leads.length} matches in ${elapsed}s!`);
   } catch (e) {
     body.innerHTML = `<div style="color:var(--red-ink);">Error: ${esc(e.message)}</div>`;
+  } finally {
+    state.isDiscovering = false;
   }
 }
 
 async function loadMoreStartups() {
+  if (state.isLoadingMore) return;
   const btn = document.getElementById("btnLoadMore");
   if (!btn) return;
+  state.isLoadingMore = true;
   const orig = btn.textContent;
   btn.disabled = true;
   btn.textContent = "Loading more…";
@@ -1036,14 +1066,14 @@ async function loadMoreStartups() {
     const src = state.activeSourceFilter !== "all" ? [state.activeSourceFilter] : ["yc", "himalayas", "remoteok"];
     const res = await api("/api/search-startups", {
       method: "POST",
-      body: JSON.stringify({ profile: state.profile, sources: src, limit: 16, offset: state.nextOffset }),
+      body: JSON.stringify({ profile: state.profile, sources: src, limit: 12, offset: state.nextOffset }),
     });
-    state.nextOffset = res.next_offset || (state.nextOffset + 16);
+    state.nextOffset = res.next_offset || (state.nextOffset + 12);
     const existingIds = new Set(activeLeadsList().map((l) => l.id));
     const existingNames = new Set(activeLeadsList().map((l) => (l.company || "").toLowerCase()));
     const fresh = (res.leads || []).filter((l) => !existingIds.has(l.id) && !existingNames.has((l.company || "").toLowerCase()));
     if (state.user) {
-      for (const l of fresh) await saveLeadDoc(l);
+      await saveLeadsBatch(fresh);
     } else {
       state.sampleLeads = [...state.sampleLeads, ...fresh];
     }
@@ -1052,6 +1082,7 @@ async function loadMoreStartups() {
   } catch (err) {
     toast(err.message);
   } finally {
+    state.isLoadingMore = false;
     btn.disabled = false;
     btn.textContent = orig;
   }
@@ -1316,7 +1347,8 @@ document.getElementById("btnClaimAll").addEventListener("click", async () => {
     await ensureSignedIn();
     const list = activeLeadsList();
     const next = !(list.length > 0 && list.every((l) => l.claimed));
-    for (const l of list) { l.claimed = next; await saveLeadDoc(l); }
+    for (const l of list) l.claimed = next;
+    await saveLeadsBatch(list);
     toast(next ? `Claimed all ${list.length}` : "Unclaimed all");
   } catch (e) { if (e?.code !== "auth/popup-closed-by-user") toast("Sign in to claim startups."); }
 });

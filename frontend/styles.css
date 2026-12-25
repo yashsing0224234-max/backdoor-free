@@ -293,6 +293,8 @@ button { cursor: pointer; }
   gap: 14px;
   cursor: pointer;
   transition: background 0.14s ease;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 126px;
 }
 .match-row:last-child { border-bottom: none; }
 .match-row:hover { background: #fafaf7; }

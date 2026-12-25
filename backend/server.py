@@ -4,11 +4,13 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -141,7 +143,8 @@ SAMPLE_LEADS: list[dict[str, Any]] = [
     },
 ]
 
-app = FastAPI(title="BackdoorFree API", version="2.1.0")
+app = FastAPI(title="BackdoorFree API", version="2.2.0")
+app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -150,10 +153,23 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def add_cache_headers(request: Request, call_next):
+    response = await call_next(request)
+    p = request.url.path
+    if p.startswith("/static/"):
+        response.headers.setdefault("Cache-Control", "public, max-age=300")
+    elif p == "/api/config":
+        response.headers.setdefault("Cache-Control", "public, max-age=3600")
+    elif p == "/favicon.ico":
+        response.headers.setdefault("Cache-Control", "public, max-age=86400")
+    return response
+
+
 class SearchRequest(BaseModel):
     profile: dict[str, Any] = {}
-    sources: list[str] = ["yc", "hn", "himalayas", "remoteok", "jobicy", "remotive", "arbeitnow"]
-    limit: int = 24
+    sources: list[str] | None = None
+    limit: int = 16
     offset: int = 0
 
 
@@ -285,11 +301,18 @@ def search_startups(req: SearchRequest) -> dict[str, Any]:
         limit=min(60, max(1, req.limit)),
         offset=max(0, req.offset),
     )
+    leads_with_email = [item for item in found["leads"] if item.get("founder_email")]
+    if leads_with_email:
+        with ThreadPoolExecutor(max_workers=min(8, len(leads_with_email))) as pool:
+            mx_futs = [(item, pool.submit(discovery.check_mx, item["founder_email"])) for item in leads_with_email]
+            for item, fut in mx_futs:
+                try:
+                    mx = fut.result(timeout=2.5)
+                    item["email_verified_mx"] = f"{'valid' if mx.get('valid') else 'invalid'} ({mx.get('provider')})"
+                except Exception:
+                    item["email_verified_mx"] = ""
     enriched: list[dict[str, Any]] = []
     for item in found["leads"]:
-        if item.get("founder_email"):
-            mx = discovery.check_mx(item["founder_email"])
-            item["email_verified_mx"] = f"{'valid' if mx.get('valid') else 'invalid'} ({mx.get('provider')})"
         item["claimed"] = False
         enriched.append(_attach_drafts(item, profile))
     return {
