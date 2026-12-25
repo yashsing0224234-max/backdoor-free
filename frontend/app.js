@@ -1276,11 +1276,18 @@ document.getElementById("matchList").addEventListener("click", async (e) => {
   }
   const row = e.target.closest(".match-row");
   if (row) {
-    state.selectedId = row.dataset.id;
-    renderMatchList();
-    renderComposer();
+    selectLeadRow(row.dataset.id);
   }
 });
+
+function selectLeadRow(id) {
+  if (!id || state.selectedId === id) return;
+  state.selectedId = id;
+  document.querySelectorAll("#matchList .match-row.selected").forEach((el) => el.classList.remove("selected"));
+  const target = document.querySelector(`#matchList .match-row[data-id="${CSS.escape(id)}"]`);
+  if (target) target.classList.add("selected");
+  renderComposer();
+}
 
 document.getElementById("btnDiscoverLive")?.addEventListener("click", () => runLiveDiscovery());
 document.getElementById("btnLoadMore")?.addEventListener("click", loadMoreStartups);
