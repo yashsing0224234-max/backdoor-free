@@ -1601,7 +1601,7 @@ function initSupport(supportCfg) {
   if (nameEl) nameEl.textContent = `Built by ${creator}`;
   if (handleEl) handleEl.textContent = bmcUrl.replace(/^https?:\/\//i, "").replace(/\/$/, "");
   const openBmc = () => openModal("bmcModal");
-  ["bmcTopBtn", "bmcFab", "bmcFooterBtn"].forEach((id) => {
+  ["bmcTopBtn", "bmcFooterBtn"].forEach((id) => {
     const el = document.getElementById(id);
     if (!el) return;
     el.classList.remove("hidden");
