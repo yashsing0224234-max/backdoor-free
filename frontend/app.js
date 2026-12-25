@@ -439,6 +439,42 @@ function googleSearchFounderUrl(lead) {
   return `https://www.google.com/search?q=${encodeURIComponent(q)}`;
 }
 
+const GUEST_KEYS = {
+  leads: "bf_guest_leads_v1",
+  profile: "bf_guest_profile_v1",
+  chat: "bf_guest_chat_v1",
+};
+
+let _guestSaveTimer;
+function saveGuestState(immediate = false) {
+  if (state.user) return;
+  const run = () => {
+    try {
+      localStorage.setItem(GUEST_KEYS.leads, JSON.stringify((state.sampleLeads || []).slice(0, 120)));
+      localStorage.setItem(GUEST_KEYS.profile, JSON.stringify(state.profile || {}));
+      localStorage.setItem(GUEST_KEYS.chat, JSON.stringify(state.chatByLead || {}));
+    } catch { /* quota or privacy mode */ }
+  };
+  clearTimeout(_guestSaveTimer);
+  if (immediate) run();
+  else _guestSaveTimer = setTimeout(run, 180);
+}
+
+function loadGuestState() {
+  try {
+    const rawLeads = localStorage.getItem(GUEST_KEYS.leads);
+    const rawProfile = localStorage.getItem(GUEST_KEYS.profile);
+    const rawChat = localStorage.getItem(GUEST_KEYS.chat);
+    return {
+      leads: rawLeads ? JSON.parse(rawLeads) : null,
+      profile: rawProfile ? JSON.parse(rawProfile) : null,
+      chat: rawChat ? JSON.parse(rawChat) : null,
+    };
+  } catch {
+    return { leads: null, profile: null, chat: null };
+  }
+}
+
 function renderAuthArea() {
   const area = document.getElementById("authArea");
   const hint = document.getElementById("signedInHint");
@@ -454,7 +490,7 @@ function renderAuthArea() {
         if (e?.code !== "auth/popup-closed-by-user") toast("Sign-in cancelled or blocked.");
       }
     });
-    hint.textContent = "· preview mode (sign in to save)";
+    hint.textContent = "· saved locally (no login needed)";
   }
 }
 
@@ -580,6 +616,7 @@ function renderMatchList() {
             <strong>${esc(l.founder || "Hiring team")}</strong>
             <span>· ${esc(l.location || "Remote")}</span>
             <span>· ${esc(l.source || "Match")}</span>
+            ${(l.founder_email || "").includes("@") ? `<button type="button" class="email-copy-pill" data-copy-email="${esc(l.founder_email)}" data-stop="1" title="Click to copy email">${esc(l.founder_email)}</button>` : ""}
             ${statusPillFor(l)}
             ${mxPill(l)}
           </div>
@@ -717,6 +754,12 @@ function renderComposerInto(mount, isMobile) {
         </div>
         ${lead.status === "sent" ? `<button type="button" class="btn btn-sm" data-el="ics" style="width:100%;">Add Day ${state.followup1Days} &amp; ${state.followup2Days} reminders to Calendar (.ics)</button>` : ""}
         <div style="text-align:center;font-size:11.5px;color:var(--ink-muted);">Sent from your own Gmail · Nothing goes out automatically</div>
+        <div class="kbd-hint">
+          <span><kbd>↑</kbd><kbd>↓</kbd> switch</span>
+          <span><kbd>/</kbd> search</span>
+          <span><kbd>c</kbd> copy</span>
+          <span><kbd>g</kbd> Gmail</span>
+        </div>
       </div>
     </div>
   `;
@@ -727,6 +770,17 @@ function renderComposerInto(mount, isMobile) {
   const gmailBtn = mount.querySelector('[data-el="gmail"]');
   const syncLink = () => {
     lead.founder_email = emailEl.value.trim();
+    lead.drafts = {
+      ...(lead.drafts || {}),
+      [state.activeSeqTab]: {
+        ...(lead.drafts?.[state.activeSeqTab] || {}),
+        subject: subjEl.value,
+        body: bodyEl.value,
+        tone: state.activeTone,
+        is_custom: true,
+      },
+    };
+    if (!state.user) saveGuestState();
     gmailBtn.href = gmailUrl(lead, { subject: subjEl.value, body: bodyEl.value });
     const s = analyzeEmailSlop(bodyEl.value);
     const wp = mount.querySelector('[data-el="wordpill"]');
@@ -752,7 +806,7 @@ function renderComposerInto(mount, isMobile) {
       const res = await api("/api/check-mx", { method: "POST", body: JSON.stringify({ target }) });
       lead.founder_email = emailEl.value.trim();
       lead.email_verified_mx = `${res.valid ? "valid" : "invalid"} (${res.provider})`;
-      if (state.user) await saveLeadDoc(lead);
+      if (state.user) await saveLeadDoc(lead); else saveGuestState(true);
       toast(res.valid ? `MX verified: ${res.provider}` : `MX warning: ${res.provider}`);
       renderAll();
     } catch (e) { toast(e.message); }
@@ -777,7 +831,7 @@ function renderComposerInto(mount, isMobile) {
           }),
         });
         lead.drafts = { ...(lead.drafts || {}), [state.activeSeqTab]: res.draft };
-        if (state.user) await saveLeadDoc(lead);
+        if (state.user) await saveLeadDoc(lead); else saveGuestState(true);
         renderComposer();
       } catch (e) { toast(e.message); }
     });
@@ -794,20 +848,23 @@ function renderComposerInto(mount, isMobile) {
         }),
       });
       lead.drafts = { ...(lead.drafts || {}), [state.activeSeqTab]: res.draft };
-      if (state.user) await saveLeadDoc(lead);
+      if (state.user) await saveLeadDoc(lead); else saveGuestState(true);
       toast(useAi() ? "Rewrote with AI!" : `Switched to angle #${state.variantCounter + 1}`);
       renderComposer();
     } catch (e) { toast(e.message); }
   });
 
   mount.querySelector('[data-el="save"]')?.addEventListener("click", async () => {
-    try {
-      await ensureSignedIn();
-      lead.founder_email = emailEl.value.trim();
-      lead.drafts = { ...(lead.drafts || {}), [state.activeSeqTab]: { subject: subjEl.value, body: bodyEl.value, tone: state.activeTone, is_custom: true } };
-      await saveLeadDoc(lead);
-      toast("Saved to your account!");
-    } catch (e) { if (e?.code !== "auth/popup-closed-by-user") toast("Sign in to save drafts."); }
+    lead.founder_email = emailEl.value.trim();
+    lead.drafts = { ...(lead.drafts || {}), [state.activeSeqTab]: { subject: subjEl.value, body: bodyEl.value, tone: state.activeTone, is_custom: true } };
+    if (state.user) {
+      try { await saveLeadDoc(lead); toast("Saved to your Google account!"); }
+      catch (e) { toast(e.message || "Could not save draft."); }
+    } else {
+      saveGuestState(true);
+      toast("Saved in this browser!");
+    }
+    renderMatchList();
   });
 
   mount.querySelector('[data-el="copy"]')?.addEventListener("click", async () => {
@@ -818,17 +875,18 @@ function renderComposerInto(mount, isMobile) {
   });
 
   mount.querySelector('[data-el="status"]')?.addEventListener("click", async () => {
-    try {
-      await ensureSignedIn();
-      const next = lead.status === "draft" ? "sent" : lead.status === "sent" ? "replied" : "draft";
-      lead.status = next;
-      if (next === "sent") { lead.sent_at = new Date().toISOString(); lead.claimed = true; }
-      if (next === "replied") { lead.replied_at = new Date().toISOString(); }
-      if (next === "draft") { lead.sent_at = ""; lead.replied_at = ""; }
-      await saveLeadDoc(lead);
-      toast(`Marked ${lead.company} as ${next}`);
-      renderAll();
-    } catch (e) { if (e?.code !== "auth/popup-closed-by-user") toast("Sign in to track status."); }
+    const next = lead.status === "draft" ? "sent" : lead.status === "sent" ? "replied" : "draft";
+    lead.status = next;
+    if (next === "sent") { lead.sent_at = new Date().toISOString(); lead.claimed = true; }
+    if (next === "replied") { lead.replied_at = new Date().toISOString(); }
+    if (next === "draft") { lead.sent_at = ""; lead.replied_at = ""; }
+    if (state.user) {
+      try { await saveLeadDoc(lead); } catch { /* handled */ }
+    } else {
+      saveGuestState(true);
+    }
+    toast(`Marked ${lead.company} as ${next}`);
+    renderAll();
   });
 
   mount.querySelector('[data-el="chatform"]')?.addEventListener("submit", async (e) => {
@@ -855,6 +913,7 @@ function renderComposerInto(mount, isMobile) {
         await addDoc(collection(db, "chat_messages"), { ownerId: state.user.uid, leadId: parentId, sender: "assistant", text: replyText, createdAt: new Date().toISOString() });
       } else {
         state.chatByLead[lead.id] = [...(state.chatByLead[lead.id] || []), { sender: "user", text: msg }, { sender: "assistant", text: res.reply }];
+        saveGuestState(true);
       }
       toast(res.reply);
       renderAll();
@@ -1018,6 +1077,7 @@ async function runLiveDiscovery(extraNote = "", chosenSources = null) {
       await saveLeadsBatch(res.leads);
     } else {
       state.sampleLeads = [...res.leads, ...state.sampleLeads.filter((s) => !res.leads.some((n) => n.id === s.id))];
+      saveGuestState(true);
     }
     if (res.leads.length) state.selectedId = res.leads[0].id;
     renderAll();
@@ -1152,22 +1212,37 @@ document.querySelectorAll(".nav-tab").forEach((btn) => btn.addEventListener("cli
 document.querySelectorAll(".chip[data-filter]").forEach((btn) => {
   btn.addEventListener("click", () => { state.activeFilter = btn.dataset.filter; renderFilters(); renderMatchList(); });
 });
-document.getElementById("searchInput").addEventListener("input", (e) => { state.searchQuery = e.target.value; renderMatchList(); });
+let _searchTimer;
+document.getElementById("searchInput").addEventListener("input", (e) => {
+  const val = e.target.value;
+  clearTimeout(_searchTimer);
+  _searchTimer = setTimeout(() => { state.searchQuery = val; renderMatchList(); }, 120);
+});
 document.getElementById("btnCloseMobileDrawer").addEventListener("click", closeMobileDrawer);
 
 document.getElementById("matchList").addEventListener("click", async (e) => {
+  const copyEmailBtn = e.target.closest("[data-copy-email]");
+  if (copyEmailBtn) {
+    const mail = copyEmailBtn.dataset.copyEmail || "";
+    try { await navigator.clipboard.writeText(mail); toast(`Copied ${mail}`); }
+    catch { toast(mail); }
+    return;
+  }
   if (e.target.closest("[data-stop='1']")) return;
   const claimBtn = e.target.closest("[data-claim]");
   if (claimBtn) {
     const id = claimBtn.dataset.claim;
     const lead = activeLeadsList().find((l) => l.id === id);
     if (!lead) return;
-    try {
-      await ensureSignedIn();
-      lead.claimed = !lead.claimed;
-      await saveLeadDoc(lead);
-      toast(lead.claimed ? `Claimed ${lead.company}` : `Unclaimed ${lead.company}`);
-    } catch (err) { if (err?.code !== "auth/popup-closed-by-user") toast("Sign in to claim startups."); }
+    lead.claimed = !lead.claimed;
+    if (state.user) {
+      try { await saveLeadDoc(lead); } catch { /* handled */ }
+    } else {
+      saveGuestState(true);
+      renderFilters();
+      renderMatchList();
+    }
+    toast(lead.claimed ? `Claimed ${lead.company}` : `Unclaimed ${lead.company}`);
     return;
   }
   const detBtn = e.target.closest("[data-details]");
@@ -1186,8 +1261,9 @@ document.getElementById("matchList").addEventListener("click", async (e) => {
       catch (err) { handleFirestoreError(err, OperationType.DELETE, `leads/${id}`); }
     } else {
       state.sampleLeads = state.sampleLeads.filter((l) => l.id !== id);
+      saveGuestState(true);
       renderAll();
-      toast("Removed preview startup");
+      toast("Removed startup");
     }
     return;
   }
@@ -1303,7 +1379,7 @@ document.getElementById("quickstartForm")?.addEventListener("submit", async (e) 
         sources: sourcesString([...sourcesString(state.profile.sources).split(","), g.source_label]),
       };
       if (Array.isArray(g.projects) && g.projects.length) state.pulledRepos = g.projects;
-      if (state.user) await saveProfileDoc(state.profile);
+      if (state.user) await saveProfileDoc(state.profile); else saveGuestState(true);
       extraNote = g.note || "";
       renderHeader();
       toast(g.kind === "linkedin" ? `LinkedIn saved for ${g.first_name}! Finding matches…` : (extraNote || "Profile updated!"));
@@ -1343,14 +1419,17 @@ document.getElementById("btnApplyAiKey")?.addEventListener("click", () => {
 document.querySelectorAll("[data-close]").forEach((btn) => btn.addEventListener("click", () => closeModal(btn.dataset.close)));
 
 document.getElementById("btnClaimAll").addEventListener("click", async () => {
-  try {
-    await ensureSignedIn();
-    const list = activeLeadsList();
-    const next = !(list.length > 0 && list.every((l) => l.claimed));
-    for (const l of list) l.claimed = next;
-    await saveLeadsBatch(list);
-    toast(next ? `Claimed all ${list.length}` : "Unclaimed all");
-  } catch (e) { if (e?.code !== "auth/popup-closed-by-user") toast("Sign in to claim startups."); }
+  const list = activeLeadsList();
+  const next = !(list.length > 0 && list.every((l) => l.claimed));
+  for (const l of list) l.claimed = next;
+  if (state.user) {
+    try { await saveLeadsBatch(list); } catch { /* handled */ }
+  } else {
+    saveGuestState(true);
+    renderFilters();
+    renderMatchList();
+  }
+  toast(next ? `Claimed all ${list.length}` : "Unclaimed all");
 });
 
 document.getElementById("profileForm").addEventListener("submit", async (e) => {
@@ -1360,23 +1439,27 @@ document.getElementById("profileForm").addEventListener("submit", async (e) => {
   for (const [k, v] of fd.entries()) {
     if (k !== "regenerate_drafts") nextProfile[k] = String(v).trim();
   }
-  try {
-    await saveProfileDoc(nextProfile);
-    if (fd.get("regenerate_drafts") === "on") {
-      for (const l of state.leads) {
-        for (const step of ["initial", "f1", "f2"]) {
-          if (!l.drafts?.[step]?.is_custom) {
-            const res = await api("/api/draft", { method: "POST", body: JSON.stringify({ lead: l, profile: nextProfile, step, tone: "short" }) });
-            l.drafts = { ...(l.drafts || {}), [step]: res.draft };
-          }
+  state.profile = nextProfile;
+  const targetList = state.user ? state.leads : state.sampleLeads;
+  if (state.user) {
+    try { await saveProfileDoc(nextProfile); } catch { /* handled */ }
+  } else {
+    saveGuestState(true);
+  }
+  if (fd.get("regenerate_drafts") === "on" && targetList.length) {
+    await Promise.all(targetList.slice(0, 20).map(async (l) => {
+      for (const step of ["initial", "f1", "f2"]) {
+        if (!l.drafts?.[step]?.is_custom) {
+          const res = await api("/api/draft", { method: "POST", body: JSON.stringify({ lead: l, profile: nextProfile, step, tone: "short" }) }).catch(() => null);
+          if (res?.draft) l.drafts = { ...(l.drafts || {}), [step]: res.draft };
         }
-        await saveLeadDoc(l);
       }
-    }
-    closeModal("profileModal");
-    renderAll();
-    toast("Profile saved!");
-  } catch (err) { if (err?.code !== "auth/popup-closed-by-user") toast("Sign in to save your profile."); }
+    }));
+    if (state.user) await saveLeadsBatch(targetList.slice(0, 20)); else saveGuestState(true);
+  }
+  closeModal("profileModal");
+  renderAll();
+  toast(state.user ? "Profile saved & synced!" : "Profile saved locally!");
 });
 
 document.getElementById("resumeFileInput").addEventListener("change", (e) => { handleResumeUpload(e.target.files?.[0]); e.target.value = ""; });
@@ -1388,7 +1471,7 @@ document.getElementById("scrapeForm").addEventListener("submit", async (e) => {
   toast("Fetching public startup page…");
   try {
     const res = await api("/api/scrape-url", { method: "POST", body: JSON.stringify({ url: fd.get("url"), role: fd.get("role"), profile: state.profile }) });
-    if (state.user) await saveLeadDoc(res.lead); else state.sampleLeads.unshift(res.lead);
+    if (state.user) await saveLeadDoc(res.lead); else { state.sampleLeads.unshift(res.lead); saveGuestState(true); }
     state.selectedId = res.lead.id;
     closeModal("scrapeModal");
     e.target.reset();
@@ -1417,30 +1500,40 @@ document.getElementById("addForm").addEventListener("submit", async (e) => {
     hook_hint: `the ${role} opportunity at ${company}`, status: "draft", claimed: true, drafts: {},
   };
   try {
-    await ensureSignedIn();
-    if (email || domain) {
-      const mx = await api("/api/check-mx", { method: "POST", body: JSON.stringify({ target: email || domain }) }).catch(() => null);
-      if (mx) lead.email_verified_mx = `${mx.valid ? "valid" : "invalid"} (${mx.provider})`;
-    }
-    for (const step of ["initial", "f1", "f2"]) {
-      const dr = await api("/api/draft", { method: "POST", body: JSON.stringify({ lead, profile: state.profile, step, tone: "short" }) });
-      lead.drafts[step] = dr.draft;
-    }
-    await saveLeadDoc(lead);
+    const [mx, d0, d1, d2] = await Promise.all([
+      (email || domain) ? api("/api/check-mx", { method: "POST", body: JSON.stringify({ target: email || domain }) }).catch(() => null) : Promise.resolve(null),
+      api("/api/draft", { method: "POST", body: JSON.stringify({ lead, profile: state.profile, step: "initial", tone: "short" }) }),
+      api("/api/draft", { method: "POST", body: JSON.stringify({ lead, profile: state.profile, step: "f1", tone: "short" }) }),
+      api("/api/draft", { method: "POST", body: JSON.stringify({ lead, profile: state.profile, step: "f2", tone: "short" }) }),
+    ]);
+    if (mx) lead.email_verified_mx = `${mx.valid ? "valid" : "invalid"} (${mx.provider})`;
+    lead.drafts = { initial: d0.draft, f1: d1.draft, f2: d2.draft };
+    if (state.user) await saveLeadDoc(lead); else { state.sampleLeads.unshift(lead); saveGuestState(true); }
     state.selectedId = lead.id;
     closeModal("addModal");
     e.target.reset();
+    renderAll();
     toast(`Added ${company} & drafted email!`);
-  } catch (err) { if (err?.code !== "auth/popup-closed-by-user") toast("Sign in to add & save startups."); }
+  } catch (err) { toast(err.message || "Could not add startup."); }
 });
 
 document.getElementById("btnPrintResume").addEventListener("click", () => window.print());
 document.querySelectorAll("[data-res-field]").forEach((el) => {
-  el.addEventListener("input", () => { state.profile[el.dataset.resField] = el.value; renderResume(); });
+  el.addEventListener("input", () => {
+    state.profile[el.dataset.resField] = el.value;
+    if (!state.user) saveGuestState();
+    renderResume();
+  });
 });
 document.getElementById("btnSaveResumeProfile").addEventListener("click", async () => {
-  try { await saveProfileDoc(state.profile); renderHeader(); toast("Resume profile saved!"); }
-  catch (e) { if (e?.code !== "auth/popup-closed-by-user") toast("Sign in to save your resume."); }
+  if (state.user) {
+    try { await saveProfileDoc(state.profile); toast("Resume profile synced!"); }
+    catch (e) { toast(e.message || "Could not save resume."); }
+  } else {
+    saveGuestState(true);
+    toast("Resume profile saved locally!");
+  }
+  renderHeader();
 });
 
 document.getElementById("btnCopyAppsScript").addEventListener("click", async () => {
@@ -1456,14 +1549,53 @@ document.getElementById("btnRefreshScript").addEventListener("click", () => {
   toast("Updated follow-up schedule");
 });
 
-// Boot fast: render samples first, then attach Firebase Auth/Firestore
+// Keyboard shortcuts for blazing-fast triage
+document.addEventListener("keydown", (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const tag = (document.activeElement?.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select" || document.activeElement?.isContentEditable) return;
+  if (document.querySelector(".modal-backdrop.open")) {
+    if (e.key === "Escape") document.querySelectorAll(".modal-backdrop.open").forEach((m) => m.classList.remove("open"));
+    return;
+  }
+  if (state.activeView !== "matches") return;
+  const rows = filteredLeads();
+  if (e.key === "/") {
+    e.preventDefault();
+    document.getElementById("searchInput")?.focus();
+  } else if ((e.key === "ArrowDown" || e.key === "j") && rows.length) {
+    e.preventDefault();
+    const idx = rows.findIndex((r) => r.id === selectedLead()?.id);
+    const next = rows[(idx + 1) % rows.length];
+    selectLeadRow(next.id);
+    document.querySelector(`.match-row[data-id="${CSS.escape(next.id)}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  } else if ((e.key === "ArrowUp" || e.key === "k") && rows.length) {
+    e.preventDefault();
+    const idx = rows.findIndex((r) => r.id === selectedLead()?.id);
+    const prev = rows[(idx - 1 + rows.length) % rows.length];
+    selectLeadRow(prev.id);
+    document.querySelector(`.match-row[data-id="${CSS.escape(prev.id)}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  } else if (e.key === "c") {
+    document.querySelector('#composerMount [data-el="copy"]')?.click();
+  } else if (e.key === "g") {
+    const href = document.querySelector('#composerMount [data-el="gmail"]')?.href;
+    if (href) window.open(href, "_blank", "noopener,noreferrer");
+  }
+});
+
+// Boot fast: hydrate local guest state or samples immediately, silently warm YC cache, then attach Firebase Auth
 (async function init() {
   try {
     const [cfg, samples] = await Promise.all([api("/api/config"), api("/api/samples")]);
-    state.profile = samples.profile;
-    state.sampleLeads = samples.leads;
-    state.selectedId = samples.leads[0]?.id || null;
+    const guest = loadGuestState();
+    state.profile = (guest.profile && Object.keys(guest.profile).length) ? { ...samples.profile, ...guest.profile } : samples.profile;
+    state.sampleLeads = (Array.isArray(guest.leads) && guest.leads.length) ? guest.leads : samples.leads;
+    state.chatByLead = (guest.chat && typeof guest.chat === "object") ? guest.chat : {};
+    state.selectedId = state.sampleLeads[0]?.id || null;
     renderAll();
+
+    // Silently warm YC Hiring cache so first live scan feels instant
+    fetch("/api/warm").catch(() => {});
 
     app = initializeApp(cfg);
     auth = getAuth(app);
@@ -1474,7 +1606,9 @@ document.getElementById("btnRefreshScript").addEventListener("click", () => {
       state.user = user;
       if (!user) {
         unsubLeads?.(); unsubChat?.(); unsubLeads = null; unsubChat = null;
-        state.leads = []; state.chatByLead = {};
+        state.leads = [];
+        const g = loadGuestState();
+        state.chatByLead = (g.chat && typeof g.chat === "object") ? g.chat : {};
         renderAll();
         return;
       }

@@ -237,6 +237,20 @@ def health() -> dict[str, Any]:
     return {"ok": True, "has_pypdf": HAS_PYPDF, "has_dns": discovery.HAS_DNS}
 
 
+@app.get("/api/warm")
+def warm_caches() -> dict[str, Any]:
+    import threading
+
+    def _bg():
+        try:
+            discovery._load_yc_hiring()
+        except Exception:
+            pass
+
+    threading.Thread(target=_bg, daemon=True).start()
+    return {"ok": True}
+
+
 @app.get("/api/config")
 def get_config() -> dict[str, Any]:
     if not FIREBASE_CONFIG_PATH.exists():
