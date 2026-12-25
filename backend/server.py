@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from backend import automation, discovery, drafter
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
 FIREBASE_CONFIG_PATH = BASE_DIR / "firebase-applet-config.json"
+SUPPORT_CONFIG_PATH = BASE_DIR / "support-config.json"
 
 FAVICON_SVG = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
@@ -251,11 +253,36 @@ def warm_caches() -> dict[str, Any]:
     return {"ok": True}
 
 
+def _load_support_config() -> dict[str, str]:
+    file_cfg: dict[str, Any] = {}
+    if SUPPORT_CONFIG_PATH.exists():
+        try:
+            loaded = json.loads(SUPPORT_CONFIG_PATH.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                file_cfg = loaded
+        except Exception:
+            file_cfg = {}
+    raw_url = (os.environ.get("BMC_URL") or str(file_cfg.get("bmc_url") or "")).strip()
+    if raw_url and not raw_url.lower().startswith("https://"):
+        import re
+        handle = raw_url.lstrip("@")
+        if raw_url.lower().startswith("buymeacoffee.com/"):
+            raw_url = f"https://{raw_url}"
+        elif re.fullmatch(r"[A-Za-z0-9_-]{2,40}", handle):
+            raw_url = f"https://buymeacoffee.com/{handle}"
+        else:
+            raw_url = ""
+    creator = (os.environ.get("CREATOR_NAME") or str(file_cfg.get("creator_name") or "BackdoorFree")).strip()[:80]
+    return {"bmc_url": raw_url[:300], "creator_name": creator}
+
+
 @app.get("/api/config")
 def get_config() -> dict[str, Any]:
     if not FIREBASE_CONFIG_PATH.exists():
         raise HTTPException(status_code=500, detail="App configuration missing.")
-    return json.loads(FIREBASE_CONFIG_PATH.read_text(encoding="utf-8"))
+    cfg = json.loads(FIREBASE_CONFIG_PATH.read_text(encoding="utf-8"))
+    cfg["support"] = _load_support_config()
+    return cfg
 
 
 @app.get("/api/samples")

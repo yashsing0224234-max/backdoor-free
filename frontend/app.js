@@ -1590,10 +1590,32 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+function initSupport(supportCfg) {
+  const bmcUrl = safeHttpUrl(supportCfg?.bmc_url || "");
+  if (!bmcUrl) return;
+  const openBmc = () => openModal("bmcModal");
+  ["bmcTopBtn", "bmcFab", "bmcFooterBtn"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.classList.remove("hidden");
+    el.addEventListener("click", openBmc);
+  });
+  document.querySelectorAll("[data-bmc-link]").forEach((a) => {
+    a.setAttribute("href", bmcUrl);
+  });
+  document.getElementById("bmcCopyShare")?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.origin);
+      toast("Link copied — share BackdoorFree!");
+    } catch { toast(window.location.origin); }
+  });
+}
+
 // Boot fast: hydrate local guest state or samples immediately, silently warm YC cache, then attach Firebase Auth
 (async function init() {
   try {
     const [cfg, samples] = await Promise.all([api("/api/config"), api("/api/samples")]);
+    initSupport(cfg?.support);
     const guest = loadGuestState();
     state.profile = (guest.profile && Object.keys(guest.profile).length) ? { ...samples.profile, ...guest.profile } : samples.profile;
     state.sampleLeads = (Array.isArray(guest.leads) && guest.leads.length) ? guest.leads : samples.leads;

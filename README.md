@@ -33,3 +33,6 @@ chmod +x start.sh
 ./start.sh
 ```
 Open `http://localhost:8787`.
+
+## Optional: Buy Me a Coffee button
+Set `BMC_URL=https://buymeacoffee.com/<your-username>` as an environment variable (on Cloud Run / Vercel / Railway / AWS), **or** edit `support-config.json`. The yellow **☕ Buy me a coffee** topbar button, floating pill, footer link, and modal activate automatically when a valid URL is set.
