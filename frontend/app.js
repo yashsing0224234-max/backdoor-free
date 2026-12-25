@@ -1593,6 +1593,13 @@ document.addEventListener("keydown", (e) => {
 function initSupport(supportCfg) {
   const bmcUrl = safeHttpUrl(supportCfg?.bmc_url || "");
   if (!bmcUrl) return;
+  const creator = String(supportCfg?.creator_name || "Creator").trim() || "Creator";
+  const avatarEl = document.getElementById("bmcAvatar");
+  const nameEl = document.getElementById("bmcCreatorName");
+  const handleEl = document.getElementById("bmcHandleText");
+  if (avatarEl) avatarEl.textContent = creator.slice(0, 1).toUpperCase();
+  if (nameEl) nameEl.textContent = `Built by ${creator}`;
+  if (handleEl) handleEl.textContent = bmcUrl.replace(/^https?:\/\//i, "").replace(/\/$/, "");
   const openBmc = () => openModal("bmcModal");
   ["bmcTopBtn", "bmcFab", "bmcFooterBtn"].forEach((id) => {
     const el = document.getElementById(id);
