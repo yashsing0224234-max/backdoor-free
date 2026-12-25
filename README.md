@@ -1,6 +1,6 @@
 # BackdoorFree — Free Startup Matches, Founder Emails & Outreach Agent
 
-Live Cloud Run URL: **https://backdoor-free-573573129390.asia-east1.run.app**
+Live URL: **https://backdoorfree.cloud.run** (also: https://backdoor-free-573573129390.asia-east1.run.app)
 
 A 100% free self-hosted alternative inspired by Backdoor AI (`backdoorai.app` / `remotejobsrightnow.com`):
 
