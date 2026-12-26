@@ -1616,7 +1616,20 @@ function initSupport(supportCfg) {
       toast("Link copied — share BackdoorFree!");
     } catch { toast(window.location.origin); }
   });
+  document.getElementById("footerShareBtn")?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.origin);
+      toast("Link copied — share BackdoorFree!");
+    } catch { toast(window.location.origin); }
+  });
 }
+
+document.querySelectorAll("[data-jump-view]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    switchView(btn.dataset.jumpView);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  });
+});
 
 // Boot fast: hydrate local guest state or samples immediately, silently warm YC cache, then attach Firebase Auth
 (async function init() {

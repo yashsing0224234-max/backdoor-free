@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap" rel="stylesheet" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23d93025'/%3E%3Cpath d='M9 23L22 10M22 10H12M22 10V20' stroke='%23fff' stroke-width='2.8' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/styles.css?v=2.7" />
+  <link rel="stylesheet" href="/static/styles.css?v=2.8" />
 </head>
 <body>
   <!-- Hero Sky Banner -->
@@ -44,6 +44,11 @@
         <a id="authStandaloneLink" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary">Open in Browser to Sign In</a>
       </div>
 
+      <div class="hero-eyebrow">
+        <span class="eyebrow-dot" aria-hidden="true"></span>
+        <span>Open source · Live startup feeds · No login required</span>
+      </div>
+
       <div class="hero-main">
         <div>
           <div class="hero-title-row">
@@ -52,10 +57,10 @@
               <div class="squircle skeleton"></div>
               <div class="squircle skeleton"></div>
             </div>
-            <h1 class="hero-title" id="heroTitle">Find startups that would hire you</h1>
+            <h1 class="hero-title" id="heroTitle">Skip the queue. Write to founders.</h1>
           </div>
           <p class="hero-sub" id="heroSub">
-            Live startup discovery, GitHub &amp; resume parsing, email checks, chat-edited drafts, and automated Gmail follow-ups — free forever.
+            Live startup discovery, GitHub &amp; resume parsing, MX-verified emails, anti-slop drafts, and Day 4/Day 8 Gmail follow-ups — free forever.
           </p>
         </div>
 
@@ -75,6 +80,25 @@
         </label>
         <button class="btn btn-primary" type="submit" id="btnQuickstartGo">Find my matches →</button>
       </form>
+
+      <div class="hero-metrics" aria-label="Live platform highlights">
+        <div class="hero-metric">
+          <span class="hero-metric-num">1,468+</span>
+          <span class="hero-metric-label">Hiring YC startups</span>
+        </div>
+        <div class="hero-metric">
+          <span class="hero-metric-num">125K+</span>
+          <span class="hero-metric-label">Live remote roles</span>
+        </div>
+        <div class="hero-metric">
+          <span class="hero-metric-num">~1.0s</span>
+          <span class="hero-metric-label">Warm scan · 5 KB gzip</span>
+        </div>
+        <div class="hero-metric">
+          <span class="hero-metric-num">$0</span>
+          <span class="hero-metric-label">Forever · No paywall</span>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -106,7 +130,7 @@
 
       <div class="source-strip" aria-label="Filter live discovery source">
         <span style="font-size:11.5px; color:var(--ink-faint); font-weight:600; margin-right:2px; white-space:nowrap;">Sources:</span>
-        <button class="src-chip active" data-source-filter="all" type="button">All 7 live feeds</button>
+        <button class="src-chip active" data-source-filter="all" type="button">All live feeds</button>
         <button class="src-chip" data-source-filter="yc" type="button">YC Hiring (1,468)</button>
         <button class="src-chip" data-source-filter="hn" type="button">HN Hiring</button>
         <button class="src-chip" data-source-filter="himalayas" type="button">Himalayas (125K+)</button>
@@ -130,7 +154,7 @@
           </div>
           <div class="dark-footer-bar">
             <div>
-              <div style="font-weight:700; font-size:14px;" id="footerCountTitle">7 live startup feeds · $0 forever</div>
+              <div style="font-weight:700; font-size:14px;" id="footerCountTitle">Live startup feeds · $0 forever</div>
               <div style="font-size:12px; opacity:0.78;" id="footerCountSub">1,468 YC startups + 125K+ remote jobs ready to load anytime.</div>
             </div>
             <div class="toolbar-group">
@@ -149,6 +173,182 @@
             <div class="skeleton" style="height:44px;width:100%;border-radius:999px;"></div>
           </div>
         </aside>
+      </div>
+
+      <!-- HIGHLIGHTS BENTO (Luma Ring-inspired showcase) -->
+      <div class="showcase-section" id="how-it-works">
+        <div class="section-kicker">Highlights</div>
+        <h2 class="section-heading">Built to beat the portal pile.</h2>
+        <p class="section-lead">Everything paid outreach tools lock behind a subscription — rebuilt open, fast, and zero-login.</p>
+
+        <div class="bento-grid">
+          <div class="bento-card">
+            <div class="bento-visual">
+              <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                <span class="pill pill-yc">YC S19 · 10 ppl</span>
+                <span class="pill pill-blue">HN Hiring</span>
+                <span class="pill pill-gray">Himalayas · 125K+</span>
+                <span class="pill pill-gray">RemoteOK</span>
+              </div>
+              <div style="font-size:11.5px;color:var(--ink-faint);">Parallel fetch · TTL cached · GZip</div>
+            </div>
+            <h3>Live parallel discovery</h3>
+            <p>Scans 1,468 actively hiring YC startups, 125K+ remote jobs, and direct Ask HN founder threads in one parallel pass.</p>
+          </div>
+
+          <div class="bento-card">
+            <div class="bento-visual">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span class="email-copy-pill">careers@startup.com</span>
+                <span class="pill pill-green">MX ✓</span>
+              </div>
+              <div style="font-size:11.5px;color:var(--ink-faint);">Google Workspace · Microsoft 365 · Zoho</div>
+            </div>
+            <h3>Real MX checks. Zero guesses.</h3>
+            <p>Only surfaces publicly printed emails and verifies domain mail servers via DNS — no fake scraped guesses, ever.</p>
+          </div>
+
+          <div class="bento-card">
+            <div class="bento-visual">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                <span class="pill pill-green">68 words · Human &amp; crisp</span>
+                <span class="pill pill-gray">↻ New angle</span>
+              </div>
+              <div style="font-size:12px;color:var(--ink-muted);">"Saw what you're building. Free for a 15-min chat?"</div>
+            </div>
+            <h3>Anti-slop founder notes</h3>
+            <p>Short, casual, intern, or builder tones with live AI-cliché scoring, chat edits, and optional free Gemini/Groq BYO key.</p>
+          </div>
+        </div>
+
+        <div class="bento-grid-wide">
+          <div class="bento-card">
+            <div class="bento-visual">
+              <div class="timeline-row">
+                <div class="timeline-step"><strong>Day 0 · Initial</strong><span>Sent from your Gmail</span></div>
+                <div class="timeline-step"><strong>Day 4 · Follow-up</strong><span>Same thread · auto-stops</span></div>
+                <div class="timeline-step"><strong>Day 8 · Final nudge</strong><span>Optional .ics reminder</span></div>
+              </div>
+            </div>
+            <h3>Free Gmail automation</h3>
+            <p>Export a clean CSV and drop the included Google Apps Script into your own Sheet — sends approved rows, follows up in-thread, and alerts you on reply at $0/month.</p>
+          </div>
+
+          <div class="bento-card">
+            <div class="bento-visual" style="gap:8px;">
+              <div style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;color:var(--green-ink);">
+                <span>✓</span> <span>Zero login required — saved in your browser</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;color:var(--ink);">
+                <span>✓</span> <span>Every email waits for your approval</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;color:var(--ink);">
+                <span>✓</span> <span>Self-host in 1 click on Vercel / Railway</span>
+              </div>
+            </div>
+            <h3>Private by default</h3>
+            <p>Claims, drafts, and edits stay in your browser <code>localStorage</code> with zero account needed. Optional Google Sign-In adds cloud sync across devices.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- MEASURED BENCHMARKS -->
+      <div class="showcase-section" id="benchmarks">
+        <div class="section-kicker">Performance</div>
+        <h2 class="section-heading">Fast on purpose.</h2>
+        <p class="section-lead">Measured on the live deployment after adding GZip, TTL caching, parallel HN &amp; MX lookups, and batched Firestore writes.</p>
+
+        <div class="bench-grid">
+          <div class="bench-card">
+            <div class="bench-head">
+              <span class="bench-title">Live startup scan (warm)</span>
+              <span class="bench-badge">~9× faster</span>
+            </div>
+            <div class="bench-row">
+              <div class="bench-meta"><span>Before</span><strong>9.6s</strong></div>
+              <div class="bench-track"><div class="bench-fill-old" style="width:100%;"></div></div>
+            </div>
+            <div class="bench-row">
+              <div class="bench-meta"><span>After</span><strong>1.0s</strong></div>
+              <div class="bench-track"><div class="bench-fill-new" style="width:11%;"></div></div>
+            </div>
+          </div>
+
+          <div class="bench-card">
+            <div class="bench-head">
+              <span class="bench-title">Discovery response size</span>
+              <span class="bench-badge">10× lighter</span>
+            </div>
+            <div class="bench-row">
+              <div class="bench-meta"><span>Before (raw JSON)</span><strong>52.3 KB</strong></div>
+              <div class="bench-track"><div class="bench-fill-old" style="width:100%;"></div></div>
+            </div>
+            <div class="bench-row">
+              <div class="bench-meta"><span>After (GZip)</span><strong>5.0 KB</strong></div>
+              <div class="bench-track"><div class="bench-fill-new" style="width:10%;"></div></div>
+            </div>
+          </div>
+
+          <div class="bench-card">
+            <div class="bench-head">
+              <span class="bench-title">Load more pagination</span>
+              <span class="bench-badge">10× lighter</span>
+            </div>
+            <div class="bench-row">
+              <div class="bench-meta"><span>Before</span><strong>31.8 KB</strong></div>
+              <div class="bench-track"><div class="bench-fill-old" style="width:100%;"></div></div>
+            </div>
+            <div class="bench-row">
+              <div class="bench-meta"><span>After (GZip)</span><strong>3.0 KB</strong></div>
+              <div class="bench-track"><div class="bench-fill-new" style="width:9.5%;"></div></div>
+            </div>
+          </div>
+
+          <div class="bench-card">
+            <div class="bench-head">
+              <span class="bench-title">Cloud sync writes (per scan)</span>
+              <span class="bench-badge">1 round trip</span>
+            </div>
+            <div class="bench-row">
+              <div class="bench-meta"><span>Before (sequential)</span><strong>24 writes</strong></div>
+              <div class="bench-track"><div class="bench-fill-old" style="width:100%;"></div></div>
+            </div>
+            <div class="bench-row">
+              <div class="bench-meta"><span>After (atomic batch)</span><strong>1 writeBatch</strong></div>
+              <div class="bench-track"><div class="bench-fill-new" style="width:6%;"></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- FAQ ACCORDION -->
+      <div class="showcase-section" id="faq">
+        <div class="section-kicker">FAQ</div>
+        <h2 class="section-heading">Questions, answered.</h2>
+        <p class="section-lead">Straight facts — no hidden limits or surprise paywalls.</p>
+
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>Do I need to sign in to use BackdoorFree?</summary>
+            <div class="faq-body">No. Browse live startups, filter feeds, claim matches, edit drafts, check MX records, print your resume, and export CSV without logging in — everything persists in your browser. Google Sign-In is completely optional for multi-device sync.</div>
+          </details>
+          <details class="faq-item">
+            <summary>Are the emails real or guessed?</summary>
+            <div class="faq-body">BackdoorFree never fabricates founder email addresses. It only extracts publicly posted emails (like Ask HN threads or job descriptions) and checks DNS MX records. When a startup has no public email listed, you get a 1-click Google search link to verify the founder yourself.</div>
+          </details>
+          <details class="faq-item">
+            <summary>Does it send emails automatically behind my back?</summary>
+            <div class="faq-body">Never. The app only opens a pre-filled Gmail compose window (or copies to your clipboard) so you review and send every note yourself. The optional Google Apps Script only sends rows you explicitly mark <code>YES</code> inside your own Sheet.</div>
+          </details>
+          <details class="faq-item">
+            <summary>Is it really free forever?</summary>
+            <div class="faq-body">Yes — no trials, no locked drafts, no ads. It uses public APIs, stateless FastAPI caching, and your own browser storage. If it saves you time or helps land replies, you can optionally support hosting via Buy Me a Coffee.</div>
+          </details>
+          <details class="faq-item">
+            <summary>Can I run or deploy my own copy?</summary>
+            <div class="faq-body">Yes — the full source code is public on GitHub with 1-click configs ready for Vercel, Railway, Render, and local development (<code>./start.sh</code>).</div>
+          </details>
+        </div>
       </div>
     </section>
 
@@ -284,14 +484,50 @@
       </div>
     </section>
 
-    <footer class="footer-note">
-      <div>BackdoorFree · Skip the application pile and write straight to founders.</div>
-      <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
-        <span>Every email waits for your approval before sending.</span>
-        <button type="button" class="bmc-text-link hidden" id="bmcFooterBtn">
-          <svg class="bmc-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 8h1a4 4 0 1 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/><line x1="6" y1="2" x2="6" y2="4"/><line x1="10" y1="2" x2="10" y2="4"/><line x1="14" y1="2" x2="14" y2="4"/></svg>
-          <span>Buy me a coffee</span>
-        </button>
+    <footer class="site-footer">
+      <div class="footer-col" style="display:flex; flex-direction:column; gap:10px;">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">↗</div>
+          <span class="brand-name">BackdoorFree</span>
+        </div>
+        <p style="margin:0; font-size:13px; color:var(--ink-muted); max-width:290px; line-height:1.52;">
+          Skip the application pile and write straight to founders. Every email waits for your approval.
+        </p>
+        <div style="font-size:12px; color:var(--ink-faint);">Built by Yash · Open source &amp; $0 forever</div>
+      </div>
+
+      <div class="footer-col">
+        <h4>Product</h4>
+        <ul>
+          <li><button type="button" class="footer-link-btn" data-jump-view="matches">Matches</button></li>
+          <li><button type="button" class="footer-link-btn" data-jump-view="pipeline">Pipeline</button></li>
+          <li><button type="button" class="footer-link-btn" data-jump-view="resume">1-Page Resume</button></li>
+          <li><button type="button" class="footer-link-btn" data-jump-view="automation">Gmail Automation</button></li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <h4>Explore</h4>
+        <ul>
+          <li><a href="#how-it-works">Highlights</a></li>
+          <li><a href="#benchmarks">Benchmarks</a></li>
+          <li><a href="#faq">FAQ</a></li>
+          <li><a href="https://github.com/yashsing0224234-max/backdoor-free" target="_blank" rel="noopener noreferrer">GitHub ↗</a></li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <h4>Support</h4>
+        <ul>
+          <li>
+            <button type="button" class="bmc-text-link hidden" id="bmcFooterBtn">
+              <svg class="bmc-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 8h1a4 4 0 1 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/><line x1="6" y1="2" x2="6" y2="4"/><line x1="10" y1="2" x2="10" y2="4"/><line x1="14" y1="2" x2="14" y2="4"/></svg>
+              <span>Buy me a coffee</span>
+            </button>
+          </li>
+          <li><button type="button" class="footer-link-btn" id="footerShareBtn">Copy share link</button></li>
+          <li><a href="/api/health" target="_blank" rel="noopener noreferrer">System status ↗</a></li>
+        </ul>
       </div>
     </footer>
   </main>
@@ -475,6 +711,6 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script type="module" src="/static/app.js?v=2.7"></script>
+  <script type="module" src="/static/app.js?v=2.8"></script>
 </body>
 </html>
