@@ -128,6 +128,14 @@ function sendApprovedAndFollowUps() {{
 """
 
 
+def _csv_safe(val: Any) -> str:
+    """Prevent CSV formula injection (=, +, -, @, tab, CR) in Sheets/Excel."""
+    s = str(val if val is not None else "")
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + s
+    return s
+
+
 def build_sheet_csv(leads: list[dict[str, Any]], draft_fn: Any) -> str:
     buf = io.StringIO()
     writer = csv.writer(buf)
@@ -143,22 +151,22 @@ def build_sheet_csv(leads: list[dict[str, Any]], draft_fn: Any) -> str:
         f2 = d.get("f2") or draft_fn(lead, "f2")
         writer.writerow([
             "NO",  # Explicit human approval required before auto-send
-            lead.get("company", ""),
-            lead.get("founder", ""),
-            lead.get("founder_email", ""),
-            lead.get("role", ""),
-            lead.get("location", ""),
-            lead.get("status", "draft"),
-            init.get("subject", ""),
-            init.get("body", ""),
-            f1.get("body", ""),
-            f2.get("body", ""),
-            lead.get("sent_at") or "",
-            lead.get("followup_1_sent_at") or "",
-            lead.get("followup_2_sent_at") or "",
-            lead.get("replied_at") or "",
+            _csv_safe(lead.get("company", "")),
+            _csv_safe(lead.get("founder", "")),
+            _csv_safe(lead.get("founder_email", "")),
+            _csv_safe(lead.get("role", "")),
+            _csv_safe(lead.get("location", "")),
+            _csv_safe(lead.get("status", "draft")),
+            _csv_safe(init.get("subject", "")),
+            _csv_safe(init.get("body", "")),
+            _csv_safe(f1.get("body", "")),
+            _csv_safe(f2.get("body", "")),
+            _csv_safe(lead.get("sent_at") or ""),
+            _csv_safe(lead.get("followup_1_sent_at") or ""),
+            _csv_safe(lead.get("followup_2_sent_at") or ""),
+            _csv_safe(lead.get("replied_at") or ""),
             "",
-            lead.get("source_url", ""),
+            _csv_safe(lead.get("source_url", "")),
         ])
     return buf.getvalue()
 

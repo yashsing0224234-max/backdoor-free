@@ -206,12 +206,12 @@ function logoHtml(lead, cls = "company-logo", extraStyle = "") {
   const letter = esc((lead.company || "?").slice(0, 1).toUpperCase());
   const directLogo = safeHttpUrl(lead.logo_url);
   if (directLogo) {
-    return `<div class="${cls}" style="background:${bg};color:${fg};${extraStyle}" title="${esc(lead.company)}"><img src="${esc(directLogo)}" alt="" loading="lazy" decoding="async" onerror="this.remove();this.parentElement.textContent='${letter}';" /></div>`;
+    return `<div class="${cls}" style="background:${bg};color:${fg};${extraStyle}" title="${esc(lead.company)}"><img src="${esc(directLogo)}" alt="" loading="lazy" decoding="async" data-fallback-letter="${letter}" /></div>`;
   }
   const domain = (lead.domain || "").replace(/[^a-zA-Z0-9.-]/g, "");
   if (domain && domain.includes(".")) {
     const src = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`;
-    return `<div class="${cls}" style="background:${bg};color:${fg};${extraStyle}" title="${esc(lead.company)}"><img src="${src}" alt="" loading="lazy" decoding="async" onerror="this.remove();this.parentElement.textContent='${letter}';" /></div>`;
+    return `<div class="${cls}" style="background:${bg};color:${fg};${extraStyle}" title="${esc(lead.company)}"><img src="${src}" alt="" loading="lazy" decoding="async" data-fallback-letter="${letter}" /></div>`;
   }
   return `<div class="${cls}" style="background:${bg};color:${fg};${extraStyle}" title="${esc(lead.company)}">${letter}</div>`;
 }
@@ -505,24 +505,39 @@ function renderHeader() {
     ? `${name}, ${count} founders could hire you`
     : `${count} startups could hire you`;
   document.getElementById("heroSub").textContent = emailReady > 0
-    ? `${emailReady} have public emails ready to send. Live discovery, GitHub & resume parsing, MX checks, and Day ${state.followup1Days}/Day ${state.followup2Days} Gmail follow-ups — free.`
-    : `All ${count} tailored cold emails & Day ${state.followup1Days}/Day ${state.followup2Days} follow-ups are unlocked free. Add your GitHub or scan live startups for verified emails.`;
-  document.getElementById("avatarDot").textContent = initials(state.profile.full_name || name);
+    ? `${emailReady} of ${count} loaded startups have public emails ready to send. Click Find live startups anytime for fresh roles from YC, HN, Himalayas & more — free.`
+    : `All ${count} tailored founder drafts & Day ${state.followup1Days}/Day ${state.followup2Days} follow-ups are free. Click Find live startups for fresh openings with public emails.`;
+  document.getElementById("avatarDot").textContent = state.profile.full_name || name ? initials(state.profile.full_name || name) : "RF";
   document.getElementById("researchLabel").textContent = name ? `Researched from ${srcCount} source${srcCount === 1 ? "" : "s"} ›` : "Your profile & GitHub ›";
   document.getElementById("navPipelineCount").textContent = count;
 
   document.getElementById("logoCluster").innerHTML = list.slice(0, 5).map((l) => logoHtml(l, "squircle")).join("");
 }
 
+function isFresh7d(lead) {
+  return lead.age_days !== null && lead.age_days !== undefined && Number(lead.age_days) <= 7;
+}
+
+function freshnessPill(lead) {
+  const lbl = (lead.freshness_label || "").trim();
+  if (!lbl || lbl === "Sample") return "";
+  if (isFresh7d(lead)) return `<span class="pill pill-fresh">● ${esc(lbl)}</span>`;
+  if (lbl === "Actively hiring") return `<span class="pill pill-green">${esc(lbl)}</span>`;
+  return `<span class="pill pill-gray">${esc(lbl)}</span>`;
+}
+
 function renderFilters() {
   const list = activeLeadsList();
   const total = list.length;
+  const fresh = list.filter(isFresh7d).length;
   const hasEmail = list.filter((l) => (l.founder_email || "").includes("@")).length;
   const claimed = list.filter((l) => l.claimed).length;
   const sent = list.filter((l) => l.status === "sent").length;
   const replied = list.filter((l) => l.status === "replied").length;
 
   document.getElementById("cAll").textContent = total;
+  const cFresh = document.getElementById("cFresh");
+  if (cFresh) cFresh.textContent = fresh;
   document.getElementById("cEmail").textContent = hasEmail;
   document.getElementById("cClaimed").textContent = claimed;
   document.getElementById("cSent").textContent = sent;
@@ -551,6 +566,7 @@ function filteredLeads() {
       if (srcF === "jobicy" && !srcName.includes("jobicy")) return false;
       if (srcF === "remotive" && !srcName.includes("remotive")) return false;
     }
+    if (state.activeFilter === "fresh" && !isFresh7d(l)) return false;
     if (state.activeFilter === "has_email" && !(l.founder_email || "").includes("@")) return false;
     if (state.activeFilter === "claimed" && !l.claimed) return false;
     if (state.activeFilter === "sent" && l.status !== "sent") return false;
@@ -604,6 +620,7 @@ function renderMatchList() {
                 <h3 class="match-name">${esc(l.company)}</h3>
                 <span class="pill pill-blue">${l.match_score || 75}% fit</span>
                 ${l.badge ? `<span class="pill ${badgeTone}">${esc(l.badge)}</span>` : ""}
+                ${freshnessPill(l)}
               </div>
               <p class="match-summary">${esc(l.summary)}</p>
             </div>
@@ -1007,9 +1024,9 @@ async function exportCsv() {
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = url; a.download = "backdoor-free-outreach.csv";
+    a.href = url; a.download = "reachfounders-outreach.csv";
     document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
-    toast("Downloaded backdoor-free-outreach.csv");
+    toast("Downloaded reachfounders-outreach.csv");
   } catch (e) { toast(e.message); }
 }
 
@@ -1032,7 +1049,19 @@ function renderAll() {
   if (state.activeView === "resume") renderResume();
 }
 
-async function runLiveDiscovery(extraNote = "", chosenSources = null) {
+function updateFreshnessBanner(freshness) {
+  const el = document.getElementById("feedFreshnessText");
+  if (!el || !freshness) return;
+  const ageS = freshness.age_seconds;
+  let syncTxt = "Live feeds ready";
+  if (typeof ageS === "number") {
+    syncTxt = ageS < 60 ? "Synced just now" : `Synced ${Math.round(ageS / 60)}m ago`;
+  }
+  const f7 = typeof freshness.fresh_7d === "number" && freshness.fresh_7d > 0 ? ` · ${freshness.fresh_7d} posted ≤7d` : "";
+  el.textContent = `reachfounders.cloud.run · ${syncTxt}${f7}`;
+}
+
+async function runLiveDiscovery(extraNote = "", chosenSources = null, forceRefresh = false) {
   if (state.isDiscovering) return;
   state.isDiscovering = true;
   const t0 = performance.now();
@@ -1058,12 +1087,12 @@ async function runLiveDiscovery(extraNote = "", chosenSources = null) {
     <div style="display:flex;flex-direction:column;gap:10px;padding:4px 0;">
       <div class="step-item ${s1}">${s1 === "done" ? "✓" : "○"} Reading your skills &amp; remote preferences</div>
       <div class="step-item ${s2}">${s2 === "done" ? "✓" : s2 === "active" ? "●" : "○"} ${scanDesc}</div>
-      <div class="step-item ${s3}">${s3 === "done" ? "✓" : s3 === "active" ? "●" : "○"} Ranking best matches &amp; verifying email MX records</div>
+      <div class="step-item ${s3}">${s3 === "done" ? "✓" : s3 === "active" ? "●" : "○"} Ranking freshest matches &amp; verifying email MX records</div>
     </div>
   `;
   body.innerHTML = stepHtml("done", "active", "");
   try {
-    const reqBody = { profile: state.profile, limit: 16, offset: 0 };
+    const reqBody = { profile: state.profile, limit: 16, offset: 0, force_refresh: Boolean(forceRefresh) };
     if (sources) reqBody.sources = sources;
     const res = await api("/api/search-startups", {
       method: "POST",
@@ -1072,6 +1101,7 @@ async function runLiveDiscovery(extraNote = "", chosenSources = null) {
     body.innerHTML = stepHtml("done", "done", "done");
     if (!isSingle) state.nextOffset = res.next_offset || 16;
     if (res.totals && Object.keys(res.totals).length) state.totals = { ...state.totals, ...res.totals };
+    if (res.freshness) updateFreshnessBanner(res.freshness);
 
     if (state.user) {
       await saveLeadsBatch(res.leads);
@@ -1084,6 +1114,7 @@ async function runLiveDiscovery(extraNote = "", chosenSources = null) {
 
     const elapsed = ((performance.now() - t0) / 1000).toFixed(1);
     const withEmail = res.leads.filter((l) => (l.founder_email || "").includes("@")).length;
+    const fresh7 = res.leads.filter(isFresh7d).length;
     const summaryParts = [];
     if (res.stats.yc) summaryParts.push(`${res.stats.yc} YC startups`);
     if (res.stats.hn) summaryParts.push(`${res.stats.hn} HN`);
@@ -1099,14 +1130,15 @@ async function runLiveDiscovery(extraNote = "", chosenSources = null) {
 
     body.innerHTML = `
       <div style="display:flex;flex-direction:column;gap:12px;">
-        <div style="font-size:15px;font-weight:700;color:var(--green-ink);">✓ Loaded ${res.leads.length} top matches in ${elapsed}s (${withEmail} with public emails)</div>
+        <div style="font-size:15px;font-weight:700;color:var(--green-ink);">✓ Loaded ${res.leads.length} matches in ${elapsed}s (${withEmail} with public emails · ${fresh7} posted ≤7d)</div>
         <div style="color:var(--ink-muted);font-size:13px;">${esc(summaryParts.join(" · ") || "Fresh openings ranked by fit.")}</div>
         <div style="color:var(--ink-faint);font-size:12px;">Pool: ${ycTotal} hiring YC startups · ${himTotal} live remote jobs. Tap "Load more startups →" anytime for the next page.</div>
         ${noteText ? `<div style="padding:10px 12px;border-radius:10px;background:var(--amber-bg);border:1px solid var(--amber-border);color:var(--amber-ink);font-size:12.5px;line-height:1.45;">${esc(noteText)}</div>` : ""}
-        <button class="btn btn-primary" type="button" onclick="document.getElementById('liveModal').classList.remove('open')">View matches</button>
+        <button class="btn btn-primary" type="button" id="btnCloseLiveResults">View matches</button>
       </div>
     `;
-    toast(`Loaded ${res.leads.length} matches in ${elapsed}s!`);
+    document.getElementById("btnCloseLiveResults")?.addEventListener("click", () => closeModal("liveModal"));
+    toast(`Loaded ${res.leads.length} fresh matches in ${elapsed}s!`);
   } catch (e) {
     body.innerHTML = `<div style="color:var(--red-ink);">Error: ${esc(e.message)}</div>`;
   } finally {
@@ -1289,7 +1321,7 @@ function selectLeadRow(id) {
   renderComposer();
 }
 
-document.getElementById("btnDiscoverLive")?.addEventListener("click", () => runLiveDiscovery());
+document.getElementById("btnDiscoverLive")?.addEventListener("click", () => runLiveDiscovery("", null, true));
 document.getElementById("btnLoadMore")?.addEventListener("click", loadMoreStartups);
 document.querySelectorAll(".src-chip[data-source-filter]").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -1613,16 +1645,27 @@ function initSupport(supportCfg) {
   document.getElementById("bmcCopyShare")?.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(window.location.origin);
-      toast("Link copied — share BackdoorFree!");
+      toast("Link copied — share ReachFounders!");
     } catch { toast(window.location.origin); }
   });
   document.getElementById("footerShareBtn")?.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(window.location.origin);
-      toast("Link copied — share BackdoorFree!");
+      toast("Link copied — share ReachFounders!");
     } catch { toast(window.location.origin); }
   });
 }
+
+// Delegated logo image fallback (avoids inline onerror attributes for strict CSP)
+document.addEventListener("error", (e) => {
+  const img = e.target;
+  if (img && img.tagName === "IMG" && img.dataset && img.dataset.fallbackLetter) {
+    const parent = img.parentElement;
+    const letter = img.dataset.fallbackLetter;
+    img.remove();
+    if (parent && !parent.textContent.trim()) parent.textContent = letter;
+  }
+}, true);
 
 document.querySelectorAll("[data-jump-view]").forEach((btn) => {
   btn.addEventListener("click", () => {

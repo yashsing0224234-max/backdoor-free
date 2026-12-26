@@ -1,13 +1,17 @@
 """Live FREE startup discovery, GitHub profile researcher, email extractor, and MX checker."""
 from __future__ import annotations
 
+import datetime as _dt
 import gzip
 import hashlib
 import html
+import ipaddress
 import json
 import re
+import socket
 import threading
 import time as _time
+import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor as _TPE
@@ -19,14 +23,42 @@ try:
 except ImportError:
     HAS_DNS = False
 
-UA = "Mozilla/5.0 (compatible; BackdoorFree/2.0; +startup-match-helper)"
+UA = "Mozilla/5.0 (compatible; ReachFounders/2.9; +startup-match-helper)"
 EMAIL_RE = re.compile(r"\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,12}\b")
 URL_RE = re.compile(r"https?://[^\s<>\")']+")
 
-# Thread-safe in-memory TTL cache for fast repeat scans & pagination
+# Thread-safe in-memory TTL cache + single-flight locks (prevents cache stampedes under high traffic)
 _CACHE_LOCK = threading.Lock()
 _FEED_CACHE: dict[str, tuple[float, Any]] = {}
 _MX_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_INFLIGHT_LOCKS: dict[str, threading.Lock] = {}
+_LAST_FORCE_REFRESH = 0.0
+_FORCE_REFRESH_COOLDOWN = 60.0
+_POOL_UPDATED_AT = 0.0
+_MAX_STALE_SECONDS = 3600.0
+_MAX_JOB_AGE_DAYS = 45
+
+_BLOCKED_HOSTNAMES = (
+    "localhost",
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata",
+    "instance-data",
+)
+
+
+def _get_inflight_lock(key: str) -> threading.Lock:
+    with _CACHE_LOCK:
+        if len(_INFLIGHT_LOCKS) > 128:
+            # Keep memory bounded while avoiding breaking held locks
+            idle = [k for k, lk in _INFLIGHT_LOCKS.items() if not lk.locked()]
+            for k in idle[:64]:
+                _INFLIGHT_LOCKS.pop(k, None)
+        lk = _INFLIGHT_LOCKS.get(key)
+        if lk is None:
+            lk = threading.Lock()
+            _INFLIGHT_LOCKS[key] = lk
+        return lk
 
 
 def _cache_get(key: str, ttl_seconds: float) -> Any:
@@ -37,12 +69,174 @@ def _cache_get(key: str, ttl_seconds: float) -> Any:
     return None
 
 
-def _cache_set(key: str, value: Any) -> Any:
+def _cache_get_stale(key: str, max_stale: float = _MAX_STALE_SECONDS) -> Any:
     with _CACHE_LOCK:
-        if len(_FEED_CACHE) > 64:
-            _FEED_CACHE.clear()
-        _FEED_CACHE[key] = (_time.time(), value)
+        entry = _FEED_CACHE.get(key)
+        if entry and (_time.time() - entry[0]) < max_stale:
+            return entry[1]
+    return None
+
+
+def _cache_set(key: str, value: Any) -> Any:
+    global _POOL_UPDATED_AT
+    now = _time.time()
+    with _CACHE_LOCK:
+        if len(_FEED_CACHE) > 96:
+            # Evict oldest entries instead of wiping the whole hot cache
+            oldest = sorted(_FEED_CACHE.items(), key=lambda kv: kv[1][0])[:32]
+            for k, _ in oldest:
+                _FEED_CACHE.pop(k, None)
+        _FEED_CACHE[key] = (now, value)
+        _POOL_UPDATED_AT = now
     return value
+
+
+def _cached_fetch(key: str, ttl_seconds: float, loader: Any, force: bool = False) -> Any:
+    """Single-flight TTL cache with stale-while-revalidate fallback."""
+    if not force:
+        fresh = _cache_get(key, ttl_seconds)
+        if fresh is not None:
+            return fresh
+    lk = _get_inflight_lock(key)
+    with lk:
+        if not force:
+            fresh = _cache_get(key, ttl_seconds)
+            if fresh is not None:
+                return fresh
+        try:
+            data = loader()
+            return _cache_set(key, data)
+        except Exception:
+            stale = _cache_get_stale(key)
+            if stale is not None:
+                return stale
+            raise
+
+
+def get_pool_freshness() -> dict[str, Any]:
+    with _CACHE_LOCK:
+        ts = _POOL_UPDATED_AT
+        yc_ts = _YC_CACHE["ts"]
+        yc_count = len(_YC_CACHE["data"])
+    ref = max(ts, yc_ts)
+    return {
+        "updated_at": _dt.datetime.fromtimestamp(ref, tz=_dt.timezone.utc).isoformat() if ref > 0 else "",
+        "age_seconds": int(max(0, _time.time() - ref)) if ref > 0 else None,
+        "yc_cached": yc_count,
+    }
+
+
+def allow_force_refresh() -> bool:
+    """Global cooldown so attackers cannot force upstream refetches in a tight loop."""
+    global _LAST_FORCE_REFRESH
+    now = _time.time()
+    with _CACHE_LOCK:
+        if now - _LAST_FORCE_REFRESH < _FORCE_REFRESH_COOLDOWN:
+            return False
+        _LAST_FORCE_REFRESH = now
+        return True
+
+
+def _is_public_ip(ip_str: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return (
+        ip.is_global
+        and not ip.is_private
+        and not ip.is_loopback
+        and not ip.is_link_local
+        and not ip.is_multicast
+        and not ip.is_reserved
+        and not ip.is_unspecified
+    )
+
+
+def _validate_public_url(url: str) -> str:
+    """Strict SSRF guard: allow only public http(s) URLs with zero private/metadata IPs."""
+    raw = (url or "").strip()
+    if len(raw) > 1000:
+        raise ValueError("URL is too long.")
+    parsed = urllib.parse.urlparse(raw)
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError("Only http:// and https:// URLs are allowed.")
+    if parsed.username or parsed.password:
+        raise ValueError("Credentials in URLs are not allowed.")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host or "." not in host:
+        raise ValueError("Enter a valid public domain URL.")
+    if host in _BLOCKED_HOSTNAMES or host.endswith((".local", ".internal", ".localhost")):
+        raise ValueError("Private or internal hostnames are blocked.")
+    if parsed.port and parsed.port not in (80, 443, 8080, 8443):
+        raise ValueError("Non-standard ports are blocked.")
+    try:
+        ip_literal = ipaddress.ip_address(host)
+        if not _is_public_ip(str(ip_literal)):
+            raise ValueError("Private, loopback, or cloud-metadata IPs are blocked.")
+    except ValueError as exc:
+        if "blocked" in str(exc).lower():
+            raise
+        try:
+            infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme.lower() == "https" else 80), type=socket.SOCK_STREAM)
+        except socket.gaierror as gerr:
+            raise ValueError("Could not resolve hostname.") from gerr
+        if not infos:
+            raise ValueError("Hostname resolved to no addresses.")
+        for info in infos:
+            ip_str = info[4][0]
+            if not _is_public_ip(ip_str):
+                raise ValueError("Destination resolves to a private or blocked IP range.")
+    return raw
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    max_redirections = 4
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        abs_url = urllib.parse.urljoin(req.full_url, newurl)
+        _validate_public_url(abs_url)
+        return super().redirect_request(req, fp, code, msg, headers, abs_url)
+
+
+def _parse_freshness(raw_ts: Any) -> tuple[str, int | None, str]:
+    """Convert unix seconds or ISO timestamp to (iso_str, age_days, human_label)."""
+    if raw_ts is None or raw_ts == "":
+        return "", None, ""
+    now_dt = _dt.datetime.now(tz=_dt.timezone.utc)
+    dt_obj: _dt.datetime | None = None
+    try:
+        if isinstance(raw_ts, (int, float)) and raw_ts > 1_000_000_000:
+            dt_obj = _dt.datetime.fromtimestamp(float(raw_ts), tz=_dt.timezone.utc)
+        else:
+            s = str(raw_ts).strip()
+            if s.isdigit() and int(s) > 1_000_000_000:
+                dt_obj = _dt.datetime.fromtimestamp(float(s), tz=_dt.timezone.utc)
+            elif s:
+                norm = s.replace("Z", "+00:00")
+                dt_obj = _dt.datetime.fromisoformat(norm)
+                if dt_obj.tzinfo is None:
+                    dt_obj = dt_obj.replace(tzinfo=_dt.timezone.utc)
+    except Exception:
+        return "", None, ""
+    if not dt_obj:
+        return "", None, ""
+    delta_s = (now_dt - dt_obj).total_seconds()
+    age_days = max(0, int(delta_s // 86400))
+    if age_days == 0:
+        hrs = max(0, int(delta_s // 3600))
+        label = "Just now" if hrs == 0 else f"{hrs}h ago"
+    elif age_days == 1:
+        label = "1d ago"
+    elif age_days < 14:
+        label = f"{age_days}d ago"
+    elif age_days < 60:
+        label = f"{age_days // 7}w ago"
+    else:
+        label = f"{age_days // 30}mo ago"
+    return dt_obj.isoformat(), age_days, label
 
 
 # Strictly ignore non-hiring / boilerplate / asset emails
@@ -90,16 +284,18 @@ SALARY_HINT_RE = re.compile(r"(\$[\d,]+|\d+k\b|lpa|equity|salary|comp(?:ensation
 LOCATION_HINT_RE = re.compile(r"\b(remote|hybrid|onsite|on-site|in-person|india|bengaluru|bangalore|mumbai|delhi|hyderabad|pune|usa|us only|canada|uk|london|europe|nyc|new york|sf|san francisco|bay area|berlin|worldwide|global|anywhere|apac|emea)\b", re.I)
 
 
-def _http_get_text(url: str, timeout: int = 8, max_bytes: int = 4_000_000) -> str:
+def _http_get_text(url: str, timeout: int = 8, max_bytes: int = 4_000_000, validate_ssrf: bool = True) -> str:
+    safe_url = _validate_public_url(url) if validate_ssrf else url
     req = urllib.request.Request(
-        url,
+        safe_url,
         headers={
             "User-Agent": UA,
             "Accept": "text/html,application/json,*/*",
             "Accept-Encoding": "gzip",
         },
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    opener = urllib.request.build_opener(_SafeRedirectHandler()) if validate_ssrf else urllib.request.build_opener()
+    with opener.open(req, timeout=timeout) as resp:
         raw = resp.read(max_bytes)
         if (resp.headers.get("Content-Encoding") or "").lower() == "gzip":
             try:
@@ -456,8 +652,15 @@ def _clean_company_name(raw_part: str, domain: str, first_line: str) -> str:
     return s
 
 
-def _score_lead(text: str, location: str, title: str, company: str, profile: dict[str, Any]) -> tuple[int, list[str], bool]:
-    """Honest, calibrated fit score that penalizes location/seniority/role mismatches."""
+def _score_lead(
+    text: str,
+    location: str,
+    title: str,
+    company: str,
+    profile: dict[str, Any],
+    age_days: int | None = None,
+) -> tuple[int, list[str], bool]:
+    """Honest, calibrated fit score with location/seniority/role checks + freshness boost."""
     score = 48
     hits: list[str] = []
     hay = f"{title} {location} {text}".lower()
@@ -514,6 +717,17 @@ def _score_lead(text: str, location: str, title: str, company: str, profile: dic
     if any(k in hay for k in ("yc ", "y combinator", "seed", "series a", "series b")):
         score += 4
 
+    # Live freshness prioritization so stale posts never crowd out brand-new roles
+    if age_days is not None:
+        if age_days <= 3:
+            score += 8
+        elif age_days <= 7:
+            score += 5
+        elif age_days <= 14:
+            score += 2
+        elif age_days > 30:
+            score -= 12
+
     reject = score < 40
     return min(95, max(35, score)), hits[:4], reject
 
@@ -523,25 +737,21 @@ def _make_id(source: str, key: str) -> str:
     return f"{source.lower().replace(' ', '_')}_{h}"
 
 
-def fetch_hn_who_is_hiring(profile: dict[str, Any], max_items: int = 16) -> list[dict[str, Any]]:
+def fetch_hn_who_is_hiring(profile: dict[str, Any], max_items: int = 16, force: bool = False) -> list[dict[str, Any]]:
     """Fetch and cleanly parse real startup posts from the latest Ask HN: Who is hiring? thread."""
-    story_meta = _cache_get("hn_latest_story", 1800)
-    if not story_meta:
-        search_url = "https://hn.algolia.com/api/v1/search_by_date?query=%22Ask%20HN:%20Who%20is%20hiring%3F%22&tags=story&hitsPerPage=5"
+    def _load_story() -> tuple[str, str]:
+        search_url = "https://hn.algolia.com/api/v1/search_by_date?query=%22Ask%20HN:%20Who%20is%20hiring%3F%22&tags=story&hitsPerPage=6"
         data = json.loads(_http_get_text(search_url, timeout=6))
-        story_id = None
-        story_title = "HN Who is Hiring"
         for hit in data.get("hits", []):
             title = hit.get("title") or ""
             if "who is hiring?" in title.lower() and (hit.get("num_comments") or 0) > 20:
-                story_id = hit.get("objectID")
-                story_title = title
-                break
-        if not story_id:
-            return []
-        story_meta = (str(story_id), story_title)
-        _cache_set("hn_latest_story", story_meta)
-    story_id, story_title = story_meta
+                return (str(hit.get("objectID")), title)
+        raise RuntimeError("No active Ask HN hiring thread found")
+
+    try:
+        story_id, story_title = _cached_fetch("hn_latest_story", 1800, _load_story, force=force)
+    except Exception:
+        return []
 
     queries = []
     want_india = "india" in (profile.get("location_pref") or "").lower()
@@ -554,16 +764,13 @@ def fetch_hn_who_is_hiring(profile: dict[str, Any], max_items: int = 16) -> list
 
     def _fetch_hn_q(q: str) -> list[dict[str, Any]]:
         ck = f"hn_q:{story_id}:{q.lower()}"
-        cached_hits = _cache_get(ck, 900)
-        if cached_hits is not None:
-            return cached_hits
-        comments_url = (
-            f"https://hn.algolia.com/api/v1/search?tags=comment,story_{story_id}"
-            f"&query={urllib.parse.quote(q)}&hitsPerPage=30"
-        )
-        cdata = json.loads(_http_get_text(comments_url, timeout=6))
-        q_hits = cdata.get("hits", [])
-        return _cache_set(ck, q_hits)
+        def _loader():
+            comments_url = (
+                f"https://hn.algolia.com/api/v1/search?tags=comment,story_{story_id}"
+                f"&query={urllib.parse.quote(q)}&hitsPerPage=30"
+            )
+            return json.loads(_http_get_text(comments_url, timeout=6)).get("hits", [])
+        return _cached_fetch(ck, 600, _loader, force=force)
 
     hits: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -590,9 +797,11 @@ def fetch_hn_who_is_hiring(profile: dict[str, Any], max_items: int = 16) -> list
         low_head = plain[:80].lower()
         if low_head.startswith(("location:", "hi ", "hey ", "hello ", "seeking ", "looking for a")):
             continue
+        posted_at, age_days, freshness_label = _parse_freshness(c.get("created_at_i") or c.get("created_at"))
+        if age_days is not None and age_days > _MAX_JOB_AGE_DAYS:
+            continue
         lines = [ln.strip() for ln in plain.splitlines() if ln.strip()]
         first_line = re.sub(r"^\s*[\*•\-_]+\s*", "", lines[0]).strip()
-        # Strip inline URLs from summary line
         clean_first = re.sub(r"\s*\|?\s*https?://\S+", "", first_line).strip(" |")
         parts = [p.strip() for p in re.split(r"\s*\|\s*", clean_first) if p.strip()]
         emails = extract_emails(plain)
@@ -603,7 +812,6 @@ def fetch_hn_who_is_hiring(profile: dict[str, Any], max_items: int = 16) -> list
         if not company:
             continue
 
-        # Parse role and location cleanly (skip salary segments!)
         role = ""
         location = ""
         for p in parts[1:]:
@@ -619,7 +827,7 @@ def fetch_hn_who_is_hiring(profile: dict[str, Any], max_items: int = 16) -> list
             role = trim_words(m_role.group(1), 48) if m_role else (profile.get("role_target") or "Software Engineer")
         location = location or ("Remote" if "remote" in plain.lower() else "See post")
 
-        score, matched_skills, reject = _score_lead(plain, location, role, company, profile)
+        score, matched_skills, reject = _score_lead(plain, location, role, company, profile, age_days=age_days)
         if reject:
             continue
 
@@ -650,21 +858,23 @@ def fetch_hn_who_is_hiring(profile: dict[str, Any], max_items: int = 16) -> list
             "details": trim_words(plain, 520),
             "what_they_build": summary,
             "hook_hint": f"your {role} post at {company}",
+            "posted_at": posted_at,
+            "age_days": age_days,
+            "freshness_label": freshness_label or "This month",
             "status": "draft",
             "claimed": False,
         })
 
-    results.sort(key=lambda x: x["match_score"], reverse=True)
+    results.sort(key=lambda x: (x["match_score"], -(x["age_days"] if x["age_days"] is not None else 99)), reverse=True)
     return results[:max_items]
 
 
-def fetch_remotive_jobs(profile: dict[str, Any], max_items: int = 8) -> list[dict[str, Any]]:
+def fetch_remotive_jobs(profile: dict[str, Any], max_items: int = 8, force: bool = False) -> list[dict[str, Any]]:
     """Fetch live remote engineering jobs from Remotive's free public API."""
-    url = "https://remotive.com/api/remote-jobs?category=software-dev&limit=25"
-    data = _cache_get("remotive_raw", 900)
-    if data is None:
-        data = _cache_set("remotive_raw", json.loads(_http_get_text(url, timeout=6)))
+    url = "https://remotive.com/api/remote-jobs?category=software-dev&limit=30"
+    data = _cached_fetch("remotive_raw", 600, lambda: json.loads(_http_get_text(url, timeout=6)), force=force)
     results: list[dict[str, Any]] = []
+    stale_fallback: list[dict[str, Any]] = []
     for job in data.get("jobs", []):
         company = (job.get("company_name") or "").strip()
         title = (job.get("title") or "").strip()
@@ -672,14 +882,15 @@ def fetch_remotive_jobs(profile: dict[str, Any], max_items: int = 8) -> list[dic
             continue
         desc = strip_html(job.get("description") or "")
         location = (job.get("candidate_required_location") or "Worldwide").strip()
+        posted_at, age_days, freshness_label = _parse_freshness(job.get("publication_date"))
         emails = extract_emails(desc)
-        score, matched_skills, reject = _score_lead(desc, location, title, company, profile)
+        score, matched_skills, reject = _score_lead(desc, location, title, company, profile, age_days=age_days)
         if reject:
             continue
         email = emails[0] if emails else ""
         badge = classify_email(email) if email else "Live remote"
         skill_note = f"Matches {', '.join(matched_skills)}" if matched_skills else "Remote engineering role"
-        results.append({
+        item = {
             "id": _make_id("remotive", str(job.get("id") or title)),
             "company": trim_words(company, 40),
             "domain": _pick_domain(URL_RE.findall(desc), emails),
@@ -698,19 +909,25 @@ def fetch_remotive_jobs(profile: dict[str, Any], max_items: int = 8) -> list[dic
             "details": trim_words(desc, 480),
             "what_they_build": f"{company} — {job.get('job_type', 'full-time').replace('_', ' ')} remote software role.",
             "hook_hint": f"the {title} role at {company}",
+            "posted_at": posted_at,
+            "age_days": age_days,
+            "freshness_label": freshness_label,
             "status": "draft",
             "claimed": False,
-        })
-    results.sort(key=lambda x: x["match_score"], reverse=True)
-    return results[:max_items]
+        }
+        if age_days is not None and age_days > _MAX_JOB_AGE_DAYS:
+            stale_fallback.append(item)
+        else:
+            results.append(item)
+    pool = results if results else stale_fallback
+    pool.sort(key=lambda x: (x["match_score"], -(x["age_days"] if x["age_days"] is not None else 99)), reverse=True)
+    return pool[:max_items]
 
 
-def fetch_arbeitnow_jobs(profile: dict[str, Any], max_items: int = 6) -> list[dict[str, Any]]:
+def fetch_arbeitnow_jobs(profile: dict[str, Any], max_items: int = 6, force: bool = False) -> list[dict[str, Any]]:
     """Fetch live remote/visa jobs from Arbeitnow's free public API."""
     url = "https://www.arbeitnow.com/api/job-board-api?page=1"
-    data = _cache_get("arbeitnow_raw", 900)
-    if data is None:
-        data = _cache_set("arbeitnow_raw", json.loads(_http_get_text(url, timeout=7)))
+    data = _cached_fetch("arbeitnow_raw", 600, lambda: json.loads(_http_get_text(url, timeout=7)), force=force)
     visa_low = (profile.get("visa_status") or "").lower()
     want_visa = ("visa" in visa_low or "sponsor" in visa_low) and "no sponsor" not in visa_low and "no visa" not in visa_low
     results: list[dict[str, Any]] = []
@@ -723,8 +940,11 @@ def fetch_arbeitnow_jobs(profile: dict[str, Any], max_items: int = 6) -> list[di
         title = (job.get("title") or "").strip()
         desc = strip_html(job.get("description") or "")
         location = (job.get("location") or "Remote").strip()
+        posted_at, age_days, freshness_label = _parse_freshness(job.get("created_at"))
+        if age_days is not None and age_days > _MAX_JOB_AGE_DAYS:
+            continue
         emails = extract_emails(desc)
-        score, matched_skills, reject = _score_lead(desc, location, title, company, profile)
+        score, matched_skills, reject = _score_lead(desc, location, title, company, profile, age_days=age_days)
         if reject or not matched_skills:
             continue
         email = emails[0] if emails else ""
@@ -748,22 +968,23 @@ def fetch_arbeitnow_jobs(profile: dict[str, Any], max_items: int = 6) -> list[di
             "details": trim_words(desc, 480),
             "what_they_build": f"{company} ({', '.join((job.get('tags') or [])[:4]) or 'Tech startup'}).",
             "hook_hint": f"your {title} role at {company}",
+            "posted_at": posted_at,
+            "age_days": age_days,
+            "freshness_label": freshness_label,
             "status": "draft",
             "claimed": False,
         })
-    results.sort(key=lambda x: x["match_score"], reverse=True)
+    results.sort(key=lambda x: (x["match_score"], -(x["age_days"] if x["age_days"] is not None else 99)), reverse=True)
     return results[:max_items]
 
 
-def fetch_jobicy_jobs(profile: dict[str, Any], max_items: int = 8) -> list[dict[str, Any]]:
+def fetch_jobicy_jobs(profile: dict[str, Any], max_items: int = 8, force: bool = False) -> list[dict[str, Any]]:
     """Fetch live remote jobs from Jobicy's free public API."""
     skills = [s.strip().lower() for s in (profile.get("skills") or "python").split(",") if s.strip()]
     tag = urllib.parse.quote(skills[0] if skills else "dev")
     ck = f"jobicy_raw:{tag}"
-    data = _cache_get(ck, 900)
-    if data is None:
-        url = f"https://jobicy.com/api/v2/remote-jobs?count=16&tag={tag}"
-        data = _cache_set(ck, json.loads(_http_get_text(url, timeout=6)))
+    url = f"https://jobicy.com/api/v2/remote-jobs?count=20&tag={tag}"
+    data = _cached_fetch(ck, 600, lambda: json.loads(_http_get_text(url, timeout=6)), force=force)
     results: list[dict[str, Any]] = []
     for job in data.get("jobs", []):
         company = (job.get("companyName") or "").strip()
@@ -772,8 +993,11 @@ def fetch_jobicy_jobs(profile: dict[str, Any], max_items: int = 8) -> list[dict[
             continue
         desc = strip_html((job.get("jobDescription") or "") or (job.get("jobExcerpt") or ""))
         location = (job.get("jobGeo") or "Remote").strip()
+        posted_at, age_days, freshness_label = _parse_freshness(job.get("pubDate"))
+        if age_days is not None and age_days > _MAX_JOB_AGE_DAYS:
+            continue
         emails = extract_emails(desc)
-        score, matched_skills, reject = _score_lead(desc, location, title, company, profile)
+        score, matched_skills, reject = _score_lead(desc, location, title, company, profile, age_days=age_days)
         if reject:
             continue
         email = emails[0] if emails else ""
@@ -798,10 +1022,13 @@ def fetch_jobicy_jobs(profile: dict[str, Any], max_items: int = 8) -> list[dict[
             "details": trim_words(strip_html(job.get("jobExcerpt") or desc), 480),
             "what_they_build": trim_words(f"{company} — {job.get('jobLevel') or 'Remote'} role.", 180),
             "hook_hint": f"the {title} role at {company}",
+            "posted_at": posted_at,
+            "age_days": age_days,
+            "freshness_label": freshness_label,
             "status": "draft",
             "claimed": False,
         })
-    results.sort(key=lambda x: x["match_score"], reverse=True)
+    results.sort(key=lambda x: (x["match_score"], -(x["age_days"] if x["age_days"] is not None else 99)), reverse=True)
     return results[:max_items]
 
 
@@ -809,18 +1036,32 @@ _YC_CACHE: dict[str, Any] = {"ts": 0.0, "data": []}
 _YC_TTL_SECONDS = 1800
 
 
-def _load_yc_hiring() -> list[dict[str, Any]]:
+def _load_yc_hiring(force: bool = False) -> list[dict[str, Any]]:
     now = _time.time()
-    with _CACHE_LOCK:
-        if _YC_CACHE["data"] and (now - _YC_CACHE["ts"]) < _YC_TTL_SECONDS:
-            return _YC_CACHE["data"]
-    raw = _http_get_text("https://yc-oss.github.io/api/companies/hiring.json", timeout=9, max_bytes=6_000_000)
-    data = json.loads(raw)
-    if isinstance(data, list):
+    if not force:
         with _CACHE_LOCK:
-            _YC_CACHE["data"] = data
-            _YC_CACHE["ts"] = now
-        return data
+            if _YC_CACHE["data"] and (now - _YC_CACHE["ts"]) < _YC_TTL_SECONDS:
+                return _YC_CACHE["data"]
+    lk = _get_inflight_lock("yc_hiring_json")
+    with lk:
+        now = _time.time()
+        if not force:
+            with _CACHE_LOCK:
+                if _YC_CACHE["data"] and (now - _YC_CACHE["ts"]) < _YC_TTL_SECONDS:
+                    return _YC_CACHE["data"]
+        try:
+            raw = _http_get_text("https://yc-oss.github.io/api/companies/hiring.json", timeout=9, max_bytes=6_000_000)
+            data = json.loads(raw)
+            if isinstance(data, list) and data:
+                with _CACHE_LOCK:
+                    _YC_CACHE["data"] = data
+                    _YC_CACHE["ts"] = now
+                return data
+        except Exception:
+            with _CACHE_LOCK:
+                if _YC_CACHE["data"]:
+                    return _YC_CACHE["data"]
+            raise
     return []
 
 
@@ -831,9 +1072,14 @@ def _short_batch(batch: str) -> str:
     return (batch or "").strip()[:10]
 
 
-def fetch_yc_hiring_startups(profile: dict[str, Any], max_items: int = 16, offset: int = 0) -> tuple[list[dict[str, Any]], int]:
+def fetch_yc_hiring_startups(
+    profile: dict[str, Any],
+    max_items: int = 16,
+    offset: int = 0,
+    force: bool = False,
+) -> tuple[list[dict[str, Any]], int]:
     """Search 1,468+ actively hiring YC startups with team size, batch, and Remote/India prioritization."""
-    companies = _load_yc_hiring()
+    companies = _load_yc_hiring(force=force)
     want_india = "india" in (profile.get("location_pref") or "").lower()
     want_remote = "remote" in (profile.get("location_pref") or "").lower()
     skills = [s.strip().lower() for s in (profile.get("skills") or "python").split(",") if len(s.strip()) >= 2]
@@ -869,7 +1115,9 @@ def fetch_yc_hiring_startups(profile: dict[str, Any], max_items: int = 16, offse
             score -= 6
 
         # Recent YC batch boost
-        if re.search(r"(24|25|26)$", batch):
+        if re.search(r"(25|26)$", batch):
+            score += 8
+        elif re.search(r"(24)$", batch):
             score += 6
         elif re.search(r"(22|23)$", batch):
             score += 3
@@ -926,6 +1174,9 @@ def fetch_yc_hiring_startups(profile: dict[str, Any], max_items: int = 16, offse
             "details": f"{one_liner} — Industries: {', '.join(industries[:3]) or 'Technology'}. Batch: {c.get('batch') or 'YC'}. Team size: {team_size or 'N/A'}. Check the YC page for open roles & founders.",
             "what_they_build": trim_words(one_liner, 180),
             "hook_hint": f"what you're building at {name} ({one_liner[:60]})",
+            "posted_at": "",
+            "age_days": None,
+            "freshness_label": "Actively hiring",
             "status": "draft",
             "claimed": False,
         })
@@ -934,20 +1185,30 @@ def fetch_yc_hiring_startups(profile: dict[str, Any], max_items: int = 16, offse
     return scored[offset:offset + max_items], len(companies)
 
 
-def fetch_himalayas_jobs(profile: dict[str, Any], max_items: int = 10, offset: int = 0) -> tuple[list[dict[str, Any]], int]:
+def fetch_himalayas_jobs(
+    profile: dict[str, Any],
+    max_items: int = 10,
+    offset: int = 0,
+    force: bool = False,
+) -> tuple[list[dict[str, Any]], int]:
     """Fetch paginated live remote jobs from Himalayas (125,000+ total remote openings)."""
     safe_off = max(0, offset)
     ck = f"himalayas_raw:{safe_off}"
-    data = _cache_get(ck, 600)
-    if data is None:
-        url = f"https://himalayas.app/jobs/api?limit=20&offset={safe_off}"
-        data = _cache_set(ck, json.loads(_http_get_text(url, timeout=7)))
+    url = f"https://himalayas.app/jobs/api?limit=24&offset={safe_off}"
+    data = _cached_fetch(ck, 480, lambda: json.loads(_http_get_text(url, timeout=7)), force=force)
     total_count = int(data.get("totalCount") or 0)
+    now_epoch = _time.time()
     results: list[dict[str, Any]] = []
     for job in data.get("jobs", []):
         company = (job.get("companyName") or "").strip()
         title = (job.get("title") or "").strip()
         if not company or not title:
+            continue
+        expiry = job.get("expiryDate")
+        if isinstance(expiry, (int, float)) and 0 < expiry < now_epoch:
+            continue  # Skip already-expired listings
+        posted_at, age_days, freshness_label = _parse_freshness(job.get("pubDate"))
+        if age_days is not None and age_days > _MAX_JOB_AGE_DAYS:
             continue
         desc = strip_html(job.get("description") or job.get("excerpt") or "")
         loc_list = job.get("locationRestrictions") or []
@@ -955,7 +1216,7 @@ def fetch_himalayas_jobs(profile: dict[str, Any], max_items: int = 10, offset: i
         seniority = job.get("seniority") or []
         sen_label = seniority[0] if seniority else ""
         emails = extract_emails(desc)
-        score, matched_skills, reject = _score_lead(f"{desc} {sen_label}", location, title, company, profile)
+        score, matched_skills, reject = _score_lead(f"{desc} {sen_label}", location, title, company, profile, age_days=age_days)
         if reject:
             continue
         email = emails[0] if emails else ""
@@ -981,20 +1242,24 @@ def fetch_himalayas_jobs(profile: dict[str, Any], max_items: int = 10, offset: i
             "details": trim_words(strip_html(job.get("excerpt") or desc), 480),
             "what_they_build": trim_words(f"{company} — {job.get('employmentType') or 'Remote'} ({sen_label or 'Tech'}).", 180),
             "hook_hint": f"the {title} role at {company}",
+            "posted_at": posted_at,
+            "age_days": age_days,
+            "freshness_label": freshness_label,
             "status": "draft",
             "claimed": False,
         })
-    results.sort(key=lambda x: x["match_score"], reverse=True)
+    results.sort(key=lambda x: (x["match_score"], -(x["age_days"] if x["age_days"] is not None else 99)), reverse=True)
     return results[:max_items], total_count
 
 
-def fetch_remoteok_jobs(profile: dict[str, Any], max_items: int = 8, offset: int = 0) -> list[dict[str, Any]]:
+def fetch_remoteok_jobs(profile: dict[str, Any], max_items: int = 8, offset: int = 0, force: bool = False) -> list[dict[str, Any]]:
     """Fetch live remote startup roles from RemoteOK's public JSON API."""
-    data = _cache_get("remoteok_raw", 900)
-    if data is None:
+    def _load_rok():
         raw = _http_get_text("https://remoteok.com/api", timeout=8, max_bytes=3_000_000)
         parsed = json.loads(raw)
-        data = _cache_set("remoteok_raw", parsed if isinstance(parsed, list) else [])
+        return parsed if isinstance(parsed, list) else []
+
+    data = _cached_fetch("remoteok_raw", 600, _load_rok, force=force)
     if not isinstance(data, list):
         return []
     jobs = [j for j in data[1:] if isinstance(j, dict)]
@@ -1004,11 +1269,14 @@ def fetch_remoteok_jobs(profile: dict[str, Any], max_items: int = 8, offset: int
         title = (job.get("position") or "").strip()
         if not company or not title:
             continue
+        posted_at, age_days, freshness_label = _parse_freshness(job.get("epoch") or job.get("date"))
+        if age_days is not None and age_days > _MAX_JOB_AGE_DAYS:
+            continue
         tags = job.get("tags") or []
         desc = strip_html(job.get("description") or "")
         location = (job.get("location") or "Worldwide").strip() or "Worldwide"
         emails = extract_emails(desc)
-        score, matched_skills, reject = _score_lead(f"{desc} {' '.join(tags)}", location, title, company, profile)
+        score, matched_skills, reject = _score_lead(f"{desc} {' '.join(tags)}", location, title, company, profile, age_days=age_days)
         if reject:
             continue
         email = emails[0] if emails else ""
@@ -1034,11 +1302,34 @@ def fetch_remoteok_jobs(profile: dict[str, Any], max_items: int = 8, offset: int
             "details": trim_words(desc, 480),
             "what_they_build": trim_words(f"{company} — Tags: {', '.join(tags[:5]) or 'Remote'}.", 180),
             "hook_hint": f"the {title} role at {company}",
+            "posted_at": posted_at,
+            "age_days": age_days,
+            "freshness_label": freshness_label,
             "status": "draft",
             "claimed": False,
         })
-    results.sort(key=lambda x: x["match_score"], reverse=True)
+    results.sort(key=lambda x: (x["match_score"], -(x["age_days"] if x["age_days"] is not None else 99)), reverse=True)
     return results[offset:offset + max_items]
+
+
+def refresh_default_feeds() -> None:
+    """Silently warm/refresh shared upstream caches so concurrent visitors stay fast & fresh."""
+    default_p = {"skills": "Python, C, Web Development, APIs", "location_pref": "Remote India"}
+    tasks = [
+        lambda: _load_yc_hiring(force=False),
+        lambda: fetch_himalayas_jobs(default_p, max_items=10, offset=0, force=False),
+        lambda: fetch_remoteok_jobs(default_p, max_items=8, offset=0, force=False),
+        lambda: fetch_remotive_jobs(default_p, max_items=8, force=False),
+        lambda: fetch_jobicy_jobs(default_p, max_items=8, force=False),
+        lambda: fetch_hn_who_is_hiring(default_p, max_items=10, force=False),
+    ]
+    with _TPE(max_workers=4) as pool:
+        futs = [pool.submit(fn) for fn in tasks]
+        for f in futs:
+            try:
+                f.result(timeout=12)
+            except Exception:
+                continue
 
 
 def discover_startups(
@@ -1046,8 +1337,10 @@ def discover_startups(
     sources: list[str] | None = None,
     limit: int = 16,
     offset: int = 0,
+    force_refresh: bool = False,
 ) -> dict[str, Any]:
-    """Scan live free startup & remote job APIs in parallel with caching & offset pagination."""
+    """Scan live free startup & remote job APIs in parallel with single-flight caching & freshness sorting."""
+    force = bool(force_refresh and allow_force_refresh())
     visa_low = (profile.get("visa_status") or "").lower()
     want_visa = ("visa" in visa_low or "sponsor" in visa_low) and "no sponsor" not in visa_low and "no visa" not in visa_low
     default_sources = ["yc", "hn", "himalayas", "remoteok", "jobicy", "remotive"]
@@ -1059,29 +1352,28 @@ def discover_startups(
     source_totals: dict[str, int] = {}
 
     def _run_hn():
-        return ("hn", fetch_hn_who_is_hiring(profile, max_items=12), 0)
+        return ("hn", fetch_hn_who_is_hiring(profile, max_items=12, force=force), 0)
 
     def _run_yc():
-        items, total = fetch_yc_hiring_startups(profile, max_items=10, offset=offset)
+        items, total = fetch_yc_hiring_startups(profile, max_items=10, offset=offset, force=force)
         return ("yc", items, total)
 
     def _run_him():
-        # Page further into Himalayas' 125K+ jobs on Load more!
         him_offset = offset * 2
-        items, total = fetch_himalayas_jobs(profile, max_items=8, offset=him_offset)
+        items, total = fetch_himalayas_jobs(profile, max_items=8, offset=him_offset, force=force)
         return ("himalayas", items, total)
 
     def _run_rok():
-        return ("remoteok", fetch_remoteok_jobs(profile, max_items=6, offset=offset), 0)
+        return ("remoteok", fetch_remoteok_jobs(profile, max_items=6, offset=offset, force=force), 0)
 
     def _run_jobicy():
-        return ("jobicy", fetch_jobicy_jobs(profile, max_items=5), 0)
+        return ("jobicy", fetch_jobicy_jobs(profile, max_items=5, force=force), 0)
 
     def _run_remotive():
-        return ("remotive", fetch_remotive_jobs(profile, max_items=6), 0)
+        return ("remotive", fetch_remotive_jobs(profile, max_items=6, force=force), 0)
 
     def _run_arbeitnow():
-        return ("arbeitnow", fetch_arbeitnow_jobs(profile, max_items=5), 0)
+        return ("arbeitnow", fetch_arbeitnow_jobs(profile, max_items=5, force=force), 0)
 
     runners = []
     if "yc" in chosen:
@@ -1108,38 +1400,87 @@ def discover_startups(
                 source_stats[src] = len(items)
                 if total:
                     source_totals[src] = total
-            except Exception as exc:
+            except Exception:
                 source_stats[name] = 0
-                source_stats[f"{name}_error"] = str(exc)[:100]
+                source_stats[f"{name}_error"] = "Feed temporarily unavailable"
 
     seen: set[str] = set()
     unique: list[dict[str, Any]] = []
-    for item in sorted(collected, key=lambda x: x["match_score"], reverse=True):
+    for item in sorted(
+        collected,
+        key=lambda x: (
+            x["match_score"],
+            1 if x.get("founder_email") else 0,
+            1 if (x.get("age_days") is not None and x["age_days"] <= 7) else 0,
+            -(x["age_days"] if x.get("age_days") is not None else 50),
+        ),
+        reverse=True,
+    ):
         key = re.sub(r"[^a-z0-9]", "", item["company"].lower())[:24]
         if not key or key in seen:
             continue
         seen.add(key)
         unique.append(item)
 
-    # Ensure balanced diversity: mix YC, HN emails, Himalayas, RemoteOK cleanly
+    if len(chosen) >= 3 and offset == 0:
+        hn_bucket = [x for x in unique if "hn" in (x.get("source") or "").lower()]
+        hn_bucket.sort(key=lambda x: (1 if x.get("founder_email") else 0, x["match_score"]), reverse=True)
+        fresh_bucket = [
+            x for x in unique
+            if x.get("age_days") is not None and x["age_days"] <= 7 and "hn" not in (x.get("source") or "").lower()
+        ]
+        fresh_bucket.sort(key=lambda x: (-(x["age_days"]), x["match_score"]), reverse=True)
+        yc_bucket = [x for x in unique if "combinator" in (x.get("source") or "").lower()]
+        batch: list[dict[str, Any]] = []
+        used_ids: set[str] = set()
+
+        def _take(src_list: list[dict[str, Any]], n: int) -> None:
+            taken = 0
+            for it in src_list:
+                if taken >= n or len(batch) >= limit:
+                    break
+                if it["id"] in used_ids:
+                    continue
+                used_ids.add(it["id"])
+                batch.append(it)
+                taken += 1
+
+        _take(hn_bucket, 5)
+        _take(fresh_bucket, 5)
+        _take(yc_bucket, 6)
+        _take(unique, limit)
+        batch.sort(
+            key=lambda x: (
+                1 if (x.get("age_days") is not None and x["age_days"] <= 7) else 0,
+                1 if x.get("founder_email") else 0,
+                x["match_score"],
+            ),
+            reverse=True,
+        )
+    else:
+        batch = unique[:limit]
+
+    fresh_7d = sum(1 for x in batch if x.get("age_days") is not None and x["age_days"] <= 7)
     has_more = any(src in chosen for src in ("yc", "himalayas", "remoteok"))
     return {
-        "leads": unique[:limit],
+        "leads": batch,
         "stats": source_stats,
         "totals": source_totals,
+        "freshness": {**get_pool_freshness(), "fresh_7d": fresh_7d, "forced": force},
         "next_offset": offset + limit,
         "has_more": has_more,
     }
 
 
 def scrape_startup_url(url: str) -> dict[str, Any]:
-    """Fetch a public startup homepage or job URL and extract title, summary, and public emails."""
+    """Fetch a public startup homepage or job URL (SSRF-guarded) and extract summary, emails, and MX."""
     target = url.strip()
     if not target.startswith(("http://", "https://")):
         target = "https://" + target
+    target = _validate_public_url(target)
     parsed = urllib.parse.urlparse(target)
-    domain = parsed.netloc.lower().replace("www.", "")
-    raw = _http_get_text(target, timeout=10, max_bytes=400_000)
+    domain = (parsed.hostname or "").lower().replace("www.", "")
+    raw = _http_get_text(target, timeout=10, max_bytes=400_000, validate_ssrf=True)
 
     title_m = re.search(r"<title[^>]*>(.*?)</title>", raw, flags=re.I | re.S)
     title = html.unescape(re.sub(r"\s+", " ", title_m.group(1))).strip()[:90] if title_m else domain
