@@ -1079,7 +1079,7 @@ async function runLiveDiscovery(extraNote = "", chosenSources = null, forceRefre
     arbeitnow: "Arbeitnow",
   };
   const scanDesc = isSingle
-    ? `Scanning ${sourceLabels[sources[0]] || sources[0]} for fresh startups`
+    ? `Scanning ${esc(sourceLabels[sources[0]] || sources[0])} for fresh startups`
     : "Scanning YC Hiring (1,468), Himalayas (125K+), HN, RemoteOK, Jobicy &amp; Remotive";
   openModal("liveModal");
   const body = document.getElementById("liveModalBody");
@@ -1182,6 +1182,13 @@ async function loadMoreStartups() {
 
 async function handleResumeUpload(file) {
   if (!file) return;
+  const lowName = (file.name || "").toLowerCase();
+  if (![".pdf", ".txt", ".md"].some((ext) => lowName.endsWith(ext))) {
+    return toast("Only .pdf, .txt, or .md resumes are supported.");
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    return toast("Resume file is too large (max 5 MB).");
+  }
   const fd = new FormData();
   fd.append("file", file);
   toast("Reading resume…");

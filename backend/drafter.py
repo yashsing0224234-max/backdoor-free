@@ -253,24 +253,34 @@ def generate_template_draft(
     return {"subject": subject, "body": body}
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Never forward BYO API keys across HTTP redirects
+        return None
+
+
 def _call_optional_llm(prompt: str, settings: dict[str, Any]) -> str | None:
     provider = (settings.get("llm_provider") or "none").lower()
-    api_key = (settings.get("llm_api_key") or "").strip()
-    if provider == "none" or not api_key or len(api_key) > 300:
+    raw_key = str(settings.get("llm_api_key") or "").strip()
+    if provider == "none" or not raw_key or len(raw_key) > 300:
         return None
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_key):
+        return None
+    safe_prompt = str(prompt or "")[:4000]
+    opener = urllib.request.build_opener(_NoRedirectHandler())
     try:
         if provider == "gemini":
             model = (settings.get("llm_model") or "gemini-2.0-flash").strip()
             if not _MODEL_NAME_RE.match(model):
                 return None
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-            payload = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8")
+            payload = json.dumps({"contents": [{"parts": [{"text": safe_prompt}]}]}).encode("utf-8")
             req = urllib.request.Request(
                 url,
                 data=payload,
-                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+                headers={"Content-Type": "application/json", "x-goog-api-key": raw_key},
             )
-            with urllib.request.urlopen(req, timeout=20) as r:
+            with opener.open(req, timeout=20) as r:
                 data = json.loads(r.read(250_000))
                 return data["candidates"][0]["content"]["parts"][0]["text"].strip()
         if provider == "groq":
@@ -280,15 +290,15 @@ def _call_optional_llm(prompt: str, settings: dict[str, Any]) -> str | None:
             url = "https://api.groq.com/openai/v1/chat/completions"
             payload = json.dumps({
                 "model": model,
-                "messages": [{"role": "user", "content": prompt}],
+                "messages": [{"role": "user", "content": safe_prompt}],
                 "temperature": 0.65,
             }).encode("utf-8")
             req = urllib.request.Request(
                 url,
                 data=payload,
-                headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {raw_key}"},
             )
-            with urllib.request.urlopen(req, timeout=20) as r:
+            with opener.open(req, timeout=20) as r:
                 data = json.loads(r.read(250_000))
                 return data["choices"][0]["message"]["content"].strip()
     except Exception:

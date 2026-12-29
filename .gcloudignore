@@ -16,3 +16,8 @@ coverage/
 *.db-wal
 *.db-shm
 *.zip
+*.pem
+*.key
+*service-account*.json
+*credentials*.json
+

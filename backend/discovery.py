@@ -356,14 +356,17 @@ def classify_email(email: str) -> str:
     return "Direct email"
 
 
+_DOMAIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
+
+
 def check_mx(email_or_domain: str) -> dict[str, Any]:
     target = (email_or_domain or "").strip().lower()
     if "@" in target:
-        domain = target.split("@", 1)[1]
+        domain = target.split("@", 1)[1].strip()
     else:
-        domain = re.sub(r"^https?://", "", target).split("/")[0].replace("www.", "")
-    if not domain or "." not in domain:
-        return {"domain": domain, "valid": False, "provider": "invalid", "records": []}
+        domain = re.sub(r"^https?://", "", target).split("/")[0].split(":")[0].replace("www.", "").strip()
+    if not domain or len(domain) > 253 or not _DOMAIN_RE.match(domain):
+        return {"domain": domain[:120], "valid": False, "provider": "invalid", "records": []}
     with _CACHE_LOCK:
         cached = _MX_CACHE.get(domain)
         if cached and (_time.time() - cached[0]) < 3600:
@@ -393,8 +396,8 @@ def check_mx(email_or_domain: str) -> dict[str, Any]:
             "provider": provider,
             "records": [h for _, h in records[:3]],
         }
-    except Exception as exc:
-        result = {"domain": domain, "valid": False, "provider": "No MX record", "records": [], "error": str(exc)[:100]}
+    except Exception:
+        result = {"domain": domain, "valid": False, "provider": "No MX record", "records": []}
     with _CACHE_LOCK:
         if len(_MX_CACHE) > 500:
             _MX_CACHE.clear()

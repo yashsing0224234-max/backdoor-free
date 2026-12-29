@@ -291,6 +291,17 @@ app.add_middleware(
 @app.middleware("http")
 async def security_and_rate_limit_middleware(request: Request, call_next):
     path = request.url.path
+    # Hard request body size cap against memory/JSON-bomb DoS
+    cl_hdr = request.headers.get("content-length")
+    if cl_hdr and cl_hdr.isdigit():
+        cl_val = int(cl_hdr)
+        max_body = (MAX_RESUME_BYTES + 262_144) if path == "/api/parse-resume" else 262_144
+        if cl_val > max_body:
+            return JSONResponse(
+                status_code=413,
+                content={"detail": "Request payload is too large."},
+            )
+
     if path.startswith("/api/") and path != "/api/health":
         ip = _client_ip(request)
         ok_global, retry_g = _RATE_LIMITER.allow(f"global:{ip}", 120, 60.0)
@@ -320,6 +331,8 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
     response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+    response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+    response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
     response.headers.setdefault("Content-Security-Policy", CSP_HEADER)
 
     if path.startswith("/static/"):
